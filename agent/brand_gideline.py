@@ -1,29 +1,31 @@
 import json
-from typing import Any
+from typing import Any, Optional
 from pydantic import BaseModel, Field
 from langchain.agents import create_agent
 from langchain.agents.middleware import ModelFallbackMiddleware
 from langchain_core.prompts import PromptTemplate
-from langchain.tools import tool
+from langchain.tools import tool, ToolRuntime
+from langgraph.config import get_stream_writer
+from langgraph.types import Command
 
-from agent.models import (
-    main_model,
-    fallback_1,
-    fallback_2,
-)
+from agent.models import main_model, fallback_1, fallback_2
+from agent.schemas import invoke_graph_from_node
 
 SYSTEM_PROMPT = """
 You are a Brand Guideline Agent.
-You will receive brand context along with completed Niche Analysis, Audience Analysis, Competitor Analysis, and SEO Analysis outputs.
-Synthesize all strategic insights to generate a cohesive, actionable brand guideline covering:
-- Brand positioning (differentiated value proposition and market stance)
+You can be invoked in two modes:
+1. INITIAL GENERATION: 'Existing Brand Guideline' is empty ({}). Synthesize all strategic inputs (Niche, Audience, Competitor, and SEO analyses) to generate a complete brand guideline from scratch.
+2. UPDATE / REFINEMENT: 'Existing Brand Guideline' already contains a previous guideline. Preserve approved brand elements while updating, refining, or adjusting specific sections (such as colors, typography, tone, positioning, or UI/UX direction) based on updated inputs or user feedback.
+
+Include:
+- Brand positioning
 - Brand personality and tone of voice
-- Brand messaging (tagline, core pillars, and elevator pitch)
-- Brand color palette (primary, secondary, accent, and background colors with hex codes and usage rationale)
-- Typography recommendations (heading and body font pairings, hierarchy, and styling rationale)
+- Brand messaging
+- Brand color palette (primary, secondary, accent, background)
+- Typography recommendations (heading and body fonts)
 - Logo direction and visual identity
 - Image and illustration guidelines
-- UI/UX design direction (layout style, component feel, interaction patterns, accessibility)
+- UI/UX design direction
 - Design inspiration and visual references
 """.strip()
 
@@ -46,73 +48,52 @@ Competitor Analysis:
 
 SEO Analysis:
 {seo_analysis}
+
+Existing Brand Guideline (empty if first run):
+{existing_brand_guideline}
 """.strip())
 
 
 class ColorSwatch(BaseModel):
-    name: str = Field(..., description="Descriptive color name (e.g., Deep Midnight Navy).")
-    hex_code: str = Field(..., description="Hex color code (e.g., #0F172A).")
-    usage: str = Field(..., description="Where and how this color should be applied.")
+    name: str
+    hex_code: str
+    usage: str
 
 
 class BrandColorPalette(BaseModel):
-    primary: ColorSwatch = Field(..., description="Primary brand color representing core identity.")
-    secondary: ColorSwatch = Field(..., description="Secondary supporting color for contrast and balance.")
-    accent: ColorSwatch = Field(..., description="Accent color for CTAs, highlights, and interactive states.")
-    background: ColorSwatch = Field(..., description="Primary canvas/background color for readability.")
+    primary: ColorSwatch
+    secondary: ColorSwatch
+    accent: ColorSwatch
+    background: ColorSwatch
 
 
 class TypographyRecommendations(BaseModel):
-    heading_font: str = Field(..., description="Recommended font family and weight range for headings.")
-    body_font: str = Field(..., description="Recommended font family and weight range for body copy.")
-    pairing_rationale: str = Field(..., description="Why this font pairing fits the brand personality and audience.")
-    hierarchy_guidelines: list[str] = Field(
-        ..., description="Rules for font sizing, line height, letter spacing, and emphasis."
-    )
+    heading_font: str
+    body_font: str
+    pairing_rationale: str
+    hierarchy_guidelines: list[str]
 
 
 class BrandMessaging(BaseModel):
-    tagline: str = Field(..., description="Memorable, concise brand tagline.")
-    elevator_pitch: str = Field(..., description="2-3 sentence summary of what the brand does and why it matters.")
-    key_messaging_pillars: list[str] = Field(
-        ..., description="Core value themes that anchor website headlines and copy."
-    )
+    tagline: str
+    elevator_pitch: str
+    key_messaging_pillars: list[str]
 
 
 class BrandGuidelineDetails(BaseModel):
-    brand_positioning: str = Field(
-        ..., description="Clear positioning statement differentiating the brand from competitors."
-    )
-    brand_personality_and_tone_of_voice: list[str] = Field(
-        ..., description="Core personality traits and practical copywriting tone rules (do's and don'ts)."
-    )
-    brand_messaging: BrandMessaging = Field(
-        ..., description="Tagline, elevator pitch, and core messaging pillars."
-    )
-    color_palette: BrandColorPalette = Field(
-        ..., description="Structured color palette covering primary, secondary, accent, and background."
-    )
-    typography: TypographyRecommendations = Field(
-        ..., description="Heading and body typography recommendations and usage rules."
-    )
-    logo_direction_and_visual_identity: list[str] = Field(
-        ..., description="Logo style direction (wordmark, icon, geometric, etc.), grid feel, and visual motifs."
-    )
-    image_and_illustration_guidelines: list[str] = Field(
-        ..., description="Art direction for photography, custom illustrations, iconography, and visual mood."
-    )
-    ui_ux_design_direction: list[str] = Field(
-        ..., description="Interface style (e.g., clean editorial, modern SaaS), spacing, motion, and UX priorities."
-    )
-    design_inspiration_and_visual_references: list[str] = Field(
-        ..., description="Curated aesthetic references, design movements, or benchmark visual directions."
-    )
+    brand_positioning: str
+    brand_personality_and_tone_of_voice: list[str]
+    brand_messaging: BrandMessaging
+    color_palette: BrandColorPalette
+    typography: TypographyRecommendations
+    logo_direction_and_visual_identity: list[str]
+    image_and_illustration_guidelines: list[str]
+    ui_ux_design_direction: list[str]
+    design_inspiration_and_visual_references: list[str]
 
 
 class BrandGuidelineOutput(BaseModel):
-    brand_guideline: BrandGuidelineDetails = Field(
-        ..., description="Complete brand guideline structured under the 'brand_guideline' key."
-    )
+    brand_guideline: BrandGuidelineDetails
 
 
 brand_guideline_agent = create_agent(
@@ -123,34 +104,31 @@ brand_guideline_agent = create_agent(
 )
 
 
-class BrandGuidelineInput(BaseModel):
-    brand_name: str = Field(..., min_length=1, description="The name of the brand.")
-    user_prompt: str = Field(..., min_length=1, description="The user's request or context.")
-    business_niche: str = Field(..., min_length=1, description="The specific industry or business niche.")
-    industry_characteristics: list[str] = Field(
-        ..., min_length=1, description="Key characteristics from the niche analysis."
-    )
-    business_challenges: list[str] = Field(
-        ..., min_length=1, description="Common pain points from the niche analysis."
-    )
-    typical_services_and_offerings: list[str] = Field(
-        ..., min_length=1, description="Standard services or products from the niche analysis."
-    )
-    relevant_terminology: list[str] = Field(
-        ..., min_length=1, description="Industry jargon and domain keywords from the niche analysis."
-    )
-    audience_analysis: dict[str, Any] = Field(
-        ..., description="Output dictionary from the Audience Analysis Agent."
-    )
-    competitor_analysis: dict[str, Any] = Field(
-        ..., description="Output dictionary from the Competitor Analysis Agent."
-    )
-    seo_analysis: dict[str, Any] = Field(
-        ..., description="Output dictionary from the SEO Analysis Agent."
-    )
+class BrandGuidelineNodeInput(BaseModel):
+    brand_name: str = Field(..., min_length=1)
+    user_prompt: str = Field(..., min_length=1)
+    business_niche: str = Field(..., min_length=1)
+    industry_characteristics: list[str] = Field(..., min_length=1)
+    business_challenges: list[str] = Field(..., min_length=1)
+    typical_services_and_offerings: list[str] = Field(..., min_length=1)
+    relevant_terminology: list[str] = Field(..., min_length=1)
+    audience_analysis: dict[str, Any] = Field(...)
+    competitor_analysis: dict[str, Any] = Field(...)
+    seo_analysis: dict[str, Any] = Field(...)
+    brand_guideline: dict[str, Any] = Field(default_factory=dict)
 
 
-async def _generate_brand_guideline(data: BrandGuidelineInput) -> dict[str, dict[str, Any]]:
+async def brand_guideline_node(state: Any) -> dict[str, Any]:
+    """Pure LangGraph node supporting both initial generation and update mode with streaming."""
+    writer = get_stream_writer()
+    data = BrandGuidelineNodeInput.model_validate(state)
+
+    writer({
+        "node": "brand_guideline_node",
+        "status": "started",
+        "message": f"Synthesizing brand guidelines for '{data.brand_name}'...",
+    })
+
     formatted_user_prompt = USER_PROMPT_TEMPLATE.format(
         brand_name=data.brand_name,
         user_prompt=data.user_prompt,
@@ -162,6 +140,7 @@ async def _generate_brand_guideline(data: BrandGuidelineInput) -> dict[str, dict
         audience_analysis=json.dumps(data.audience_analysis),
         competitor_analysis=json.dumps(data.competitor_analysis),
         seo_analysis=json.dumps(data.seo_analysis),
+        existing_brand_guideline=json.dumps(data.brand_guideline),
     )
 
     result = await brand_guideline_agent.ainvoke({
@@ -169,40 +148,41 @@ async def _generate_brand_guideline(data: BrandGuidelineInput) -> dict[str, dict
     })
 
     structured: BrandGuidelineOutput = result["structured_response"]
-    return structured.model_dump()
+    output_dict = structured.model_dump()
+
+    writer({
+        "node": "brand_guideline_node",
+        "status": "completed",
+        "message": "Brand guidelines generated.",
+        "data": output_dict,
+    })
+
+    return output_dict
 
 
-@tool("call_brand_guideline", args_schema=BrandGuidelineInput)
+class BrandGuidelineToolInput(BaseModel):
+    user_prompt: Optional[str] = Field(default=None, description="Specific user feedback or edits for the brand guideline.")
+    audience_analysis: Optional[dict[str, Any]] = Field(default=None, description="Updated audience analysis, if changed.")
+    competitor_analysis: Optional[dict[str, Any]] = Field(default=None, description="Updated competitor analysis, if changed.")
+    seo_analysis: Optional[dict[str, Any]] = Field(default=None, description="Updated SEO analysis, if changed.")
+
+
+@tool("call_brand_guideline", args_schema=BrandGuidelineToolInput)
 async def call_brand_guideline(
-    brand_name: str,
-    user_prompt: str,
-    business_niche: str,
-    industry_characteristics: list[str],
-    business_challenges: list[str],
-    typical_services_and_offerings: list[str],
-    relevant_terminology: list[str],
-    audience_analysis: dict[str, Any],
-    competitor_analysis: dict[str, Any],
-    seo_analysis: dict[str, Any],
-) -> str:
-    """Generate a comprehensive brand guideline (positioning, voice, messaging, palette, typography, logo, imagery, UI/UX) from prior analyses."""
-    validated_input = BrandGuidelineInput(
-        brand_name=brand_name,
-        user_prompt=user_prompt,
-        business_niche=business_niche,
-        industry_characteristics=industry_characteristics,
-        business_challenges=business_challenges,
-        typical_services_and_offerings=typical_services_and_offerings,
-        relevant_terminology=relevant_terminology,
-        audience_analysis=audience_analysis,
-        competitor_analysis=competitor_analysis,
-        seo_analysis=seo_analysis,
+    runtime: ToolRuntime,
+    user_prompt: Optional[str] = None,
+    audience_analysis: Optional[dict[str, Any]] = None,
+    competitor_analysis: Optional[dict[str, Any]] = None,
+    seo_analysis: Optional[dict[str, Any]] = None,
+) -> Command:
+    """Start or re-run the pipeline directly from the Brand Guideline node with user feedback or updated inputs."""
+    return await invoke_graph_from_node(
+        runtime=runtime,
+        start_node="brand_guideline_node",
+        updates={
+            "user_prompt": user_prompt,
+            "audience_analysis": audience_analysis,
+            "competitor_analysis": competitor_analysis,
+            "seo_analysis": seo_analysis,
+        },
     )
-    output_dict = await _generate_brand_guideline(validated_input)
-    return json.dumps(output_dict)
-
-
-async def brand_guideline_node(state: Any) -> dict[str, Any]:
-    """LangGraph node function to generate brand guidelines directly from state with Pydantic validation."""
-    validated_input = BrandGuidelineInput.model_validate(state)
-    return await _generate_brand_guideline(validated_input)

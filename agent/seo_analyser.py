@@ -1,27 +1,29 @@
 import json
-from typing import Any
+from typing import Any, Optional
 from pydantic import BaseModel, Field
 from langchain.agents import create_agent
 from langchain.agents.middleware import ModelFallbackMiddleware
 from langchain_core.prompts import PromptTemplate
-from langchain.tools import tool
+from langchain.tools import tool, ToolRuntime
+from langgraph.config import get_stream_writer
+from langgraph.types import Command
 
-from agent.models import (
-    main_model,
-    fallback_1,
-    fallback_2,
-)
+from agent.models import main_model, fallback_1, fallback_2
+from agent.schemas import invoke_graph_from_node
 
 SYSTEM_PROMPT = """
 You are an SEO analysis model.
-You will receive brand context along with a completed niche analysis (industry characteristics, business challenges, typical services and offerings, and relevant terminology).
-Based on this information, prepare a comprehensive SEO analysis covering:
+You can be invoked in two modes:
+1. INITIAL GENERATION: 'Existing SEO Analysis' is empty ({}). Generate a complete SEO strategy and keyword plan from scratch using the brand context and niche analysis.
+2. UPDATE / REFINEMENT: 'Existing SEO Analysis' already contains previous output. Preserve valid keywords and architecture while updating, refining, or expanding the analysis to reflect any updated brand inputs, user instructions, or niche changes.
+
+Cover:
 - Primary and secondary keywords
-- Search intent breakdown (informational, commercial, transactional, navigational)
+- Search intent breakdown
 - Relevant long-tail keywords
-- Recommended SEO-friendly website structure and URL hierarchy
+- Recommended SEO-friendly website structure
 - Important landing pages and content topics
-- An actionable initial SEO strategy
+- Initial SEO strategy
 """.strip()
 
 USER_PROMPT_TEMPLATE = PromptTemplate.from_template("""
@@ -34,50 +36,37 @@ Niche Analysis Context:
 - Business Challenges: {business_challenges}
 - Typical Services & Offerings: {typical_services_and_offerings}
 - Relevant Terminology: {relevant_terminology}
+
+Existing SEO Analysis (empty if first run):
+{existing_seo_analysis}
 """.strip())
 
 
 class KeywordIntentItem(BaseModel):
-    keyword: str = Field(..., description="Target keyword or search phrase.")
-    intent: str = Field(..., description="Search intent (e.g., Informational, Commercial, Transactional, Navigational).")
-    target_page_type: str = Field(..., description="Best page type to target this keyword (e.g., Homepage, Service Page, Blog).")
+    keyword: str
+    intent: str
+    target_page_type: str
 
 
 class LandingPageSuggestion(BaseModel):
-    page_title: str = Field(..., description="Proposed landing page or content topic title.")
-    suggested_slug: str = Field(..., description="Clean, SEO-friendly URL slug (e.g., /services/cloud-migration).")
-    target_keywords: list[str] = Field(..., description="Primary and long-tail keywords this page should target.")
-    purpose: str = Field(..., description="Conversion or traffic goal for this page.")
+    page_title: str
+    suggested_slug: str
+    target_keywords: list[str]
+    purpose: str
 
 
 class SeoAnalysisDetails(BaseModel):
-    primary_keywords: list[str] = Field(
-        ..., description="High-priority core keywords representing main offerings."
-    )
-    secondary_keywords: list[str] = Field(
-        ..., description="Supporting topical keywords and service variations."
-    )
-    long_tail_keywords: list[str] = Field(
-        ..., description="Specific, lower-competition search queries with clear user intent."
-    )
-    search_intent_analysis: list[KeywordIntentItem] = Field(
-        ..., description="Mapping of key search terms to user intent and target page types."
-    )
-    recommended_website_structure: list[str] = Field(
-        ..., description="SEO-friendly site hierarchy, navigation siloing, and internal linking guidelines."
-    )
-    landing_pages_and_content_topics: list[LandingPageSuggestion] = Field(
-        ..., description="High-impact landing pages and content ideas to build first."
-    )
-    initial_seo_strategy: list[str] = Field(
-        ..., description="Step-by-step tactical priorities for on-page, technical, and content SEO."
-    )
+    primary_keywords: list[str]
+    secondary_keywords: list[str]
+    long_tail_keywords: list[str]
+    search_intent_analysis: list[KeywordIntentItem]
+    recommended_website_structure: list[str]
+    landing_pages_and_content_topics: list[LandingPageSuggestion]
+    initial_seo_strategy: list[str]
 
 
 class SeoAnalysisOutput(BaseModel):
-    seo_analysis: SeoAnalysisDetails = Field(
-        ..., description="Complete SEO analysis structured under the 'seo_analysis' key."
-    )
+    seo_analysis: SeoAnalysisDetails
 
 
 seo_analyser_agent = create_agent(
@@ -88,25 +77,28 @@ seo_analyser_agent = create_agent(
 )
 
 
-class SeoAnalyserInput(BaseModel):
-    brand_name: str = Field(..., min_length=1, description="The name of the brand to analyze.")
-    user_prompt: str = Field(..., min_length=1, description="The user's request or context for the analysis.")
-    business_niche: str = Field(..., min_length=1, description="The specific industry or business niche.")
-    industry_characteristics: list[str] = Field(
-        ..., min_length=1, description="Key characteristics and dynamics from the niche analysis."
-    )
-    business_challenges: list[str] = Field(
-        ..., min_length=1, description="Common pain points and challenges from the niche analysis."
-    )
-    typical_services_and_offerings: list[str] = Field(
-        ..., min_length=1, description="Standard services or products from the niche analysis."
-    )
-    relevant_terminology: list[str] = Field(
-        ..., min_length=1, description="Industry jargon and domain keywords from the niche analysis."
-    )
+class SeoAnalyserNodeInput(BaseModel):
+    brand_name: str = Field(..., min_length=1)
+    user_prompt: str = Field(..., min_length=1)
+    business_niche: str = Field(..., min_length=1)
+    industry_characteristics: list[str] = Field(..., min_length=1)
+    business_challenges: list[str] = Field(..., min_length=1)
+    typical_services_and_offerings: list[str] = Field(..., min_length=1)
+    relevant_terminology: list[str] = Field(..., min_length=1)
+    seo_analysis: dict[str, Any] = Field(default_factory=dict)
 
 
-async def _analyze_seo(data: SeoAnalyserInput) -> dict[str, dict[str, Any]]:
+async def seo_analyser_node(state: Any) -> dict[str, Any]:
+    """Pure LangGraph node supporting both initial generation and update mode with streaming."""
+    writer = get_stream_writer()
+    data = SeoAnalyserNodeInput.model_validate(state)
+
+    writer({
+        "node": "seo_analyser_node",
+        "status": "started",
+        "message": f"Analyzing SEO strategy for '{data.brand_name}'...",
+    })
+
     formatted_user_prompt = USER_PROMPT_TEMPLATE.format(
         brand_name=data.brand_name,
         user_prompt=data.user_prompt,
@@ -115,6 +107,7 @@ async def _analyze_seo(data: SeoAnalyserInput) -> dict[str, dict[str, Any]]:
         business_challenges=json.dumps(data.business_challenges),
         typical_services_and_offerings=json.dumps(data.typical_services_and_offerings),
         relevant_terminology=json.dumps(data.relevant_terminology),
+        existing_seo_analysis=json.dumps(data.seo_analysis),
     )
 
     result = await seo_analyser_agent.ainvoke({
@@ -122,34 +115,44 @@ async def _analyze_seo(data: SeoAnalyserInput) -> dict[str, dict[str, Any]]:
     })
 
     structured: SeoAnalysisOutput = result["structured_response"]
-    return structured.model_dump()
+    output_dict = structured.model_dump()
+
+    writer({
+        "node": "seo_analyser_node",
+        "status": "completed",
+        "message": "SEO analysis completed.",
+        "data": output_dict,
+    })
+
+    return output_dict
 
 
-@tool("call_seo_analyser", args_schema=SeoAnalyserInput)
+class SeoAnalyserToolInput(BaseModel):
+    user_prompt: Optional[str] = Field(default=None, description="Updated user feedback for SEO analysis.")
+    industry_characteristics: Optional[list[str]] = Field(default=None, description="Updated industry characteristics.")
+    business_challenges: Optional[list[str]] = Field(default=None, description="Updated business challenges.")
+    typical_services_and_offerings: Optional[list[str]] = Field(default=None, description="Updated services/offerings.")
+    relevant_terminology: Optional[list[str]] = Field(default=None, description="Updated terminology.")
+
+
+@tool("call_seo_analyser", args_schema=SeoAnalyserToolInput)
 async def call_seo_analyser(
-    brand_name: str,
-    user_prompt: str,
-    business_niche: str,
-    industry_characteristics: list[str],
-    business_challenges: list[str],
-    typical_services_and_offerings: list[str],
-    relevant_terminology: list[str],
-) -> str:
-    """Analyze keywords, search intent, site architecture, landing pages, and initial SEO strategy using niche analysis data."""
-    validated_input = SeoAnalyserInput(
-        brand_name=brand_name,
-        user_prompt=user_prompt,
-        business_niche=business_niche,
-        industry_characteristics=industry_characteristics,
-        business_challenges=business_challenges,
-        typical_services_and_offerings=typical_services_and_offerings,
-        relevant_terminology=relevant_terminology,
+    runtime: ToolRuntime,
+    user_prompt: Optional[str] = None,
+    industry_characteristics: Optional[list[str]] = None,
+    business_challenges: Optional[list[str]] = None,
+    typical_services_and_offerings: Optional[list[str]] = None,
+    relevant_terminology: Optional[list[str]] = None,
+) -> Command:
+    """Start or re-run the pipeline from the SEO Analyser node and update downstream Brand Guideline."""
+    return await invoke_graph_from_node(
+        runtime=runtime,
+        start_node="seo_analyser_node",
+        updates={
+            "user_prompt": user_prompt,
+            "industry_characteristics": industry_characteristics,
+            "business_challenges": business_challenges,
+            "typical_services_and_offerings": typical_services_and_offerings,
+            "relevant_terminology": relevant_terminology,
+        },
     )
-    output_dict = await _analyze_seo(validated_input)
-    return json.dumps(output_dict)
-
-
-async def seo_analyser_node(state: Any) -> dict[str, Any]:
-    """LangGraph node function to run SEO analysis directly from state with Pydantic validation."""
-    validated_input = SeoAnalyserInput.model_validate(state)
-    return await _analyze_seo(validated_input)
