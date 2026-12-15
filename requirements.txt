@@ -1,9 +1,11 @@
 langchain
 langgraph
+langgraph-checkpoint-postgres
+psycopg-pool
 langchain-openai
 fastapi
 celery[redis]
-pydentic
+pydantic
 uvicorn
 psycopg[binary]
 sqlalchemy[asyncio]
