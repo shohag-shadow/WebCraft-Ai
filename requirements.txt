@@ -1,0 +1,15 @@
+langchain
+langgraph
+langchain-openai
+fastapi
+celery[redis]
+pydentic
+uvicorn
+psycopg[binary]
+sqlalchemy[asyncio]
+pyjwt
+pwdlib[argon2]
+pydantic[email]
+pydantic-settings
+python-multipart
+python-dotenv
