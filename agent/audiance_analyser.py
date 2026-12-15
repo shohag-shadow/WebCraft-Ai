@@ -1,21 +1,23 @@
 import json
-from typing import Any
+from typing import Any, Optional
 from pydantic import BaseModel, Field
 from langchain.agents import create_agent
 from langchain.agents.middleware import ModelFallbackMiddleware
 from langchain_core.prompts import PromptTemplate
-from langchain.tools import tool
+from langchain.tools import tool, ToolRuntime
+from langgraph.config import get_stream_writer
+from langgraph.types import Command
 
-from agent.models import (
-    main_model,
-    fallback_1,
-    fallback_2,
-)
+from agent.models import main_model, fallback_1, fallback_2
+from agent.schemas import invoke_graph_from_node
 
 SYSTEM_PROMPT = """
 You are an audience analyser model.
-You will receive brand context along with a completed niche analysis (industry characteristics, business challenges, typical services and offerings, and relevant terminology).
-Based on this information, perform a comprehensive target audience analysis covering:
+You can be invoked in two modes:
+1. INITIAL GENERATION: 'Existing Audience Analysis' is empty ({}). Generate a complete target audience analysis from scratch using the brand context and niche analysis.
+2. UPDATE / REFINEMENT: 'Existing Audience Analysis' already contains previous output. Preserve valid insights while updating, refining, or expanding the analysis to reflect any updated brand inputs, user instructions, or niche changes.
+
+Cover:
 - Primary and secondary target audiences
 - Audience demographics and interests where relevant
 - Customer needs, expectations, and pain points
@@ -33,51 +35,32 @@ Niche Analysis Context:
 - Business Challenges: {business_challenges}
 - Typical Services & Offerings: {typical_services_and_offerings}
 - Relevant Terminology: {relevant_terminology}
+
+Existing Audience Analysis (empty if first run):
+{existing_audience_analysis}
 """.strip())
 
 
 class AudiencePersona(BaseModel):
-    name: str = Field(..., description="Representative persona name and archetype title.")
-    segment: str = Field(..., description="Whether this persona belongs to the primary or secondary audience.")
-    demographics: list[str] = Field(
-        ..., description="Key demographic details (age range, income, location, role, etc.)."
-    )
-    interests: list[str] = Field(
-        ..., description="Relevant hobbies, values, media habits, and topical interests."
-    )
-    needs_and_pain_points: list[str] = Field(
-        ..., description="Specific problems, frustrations, and expectations for this persona."
-    )
-    motivations_and_buying_behavior: list[str] = Field(
-        ..., description="Triggers, decision factors, and booking/purchasing patterns."
-    )
+    name: str
+    segment: str
+    demographics: list[str]
+    interests: list[str]
+    needs_and_pain_points: list[str]
+    motivations_and_buying_behavior: list[str]
 
 
 class AudienceAnalysisDetails(BaseModel):
-    primary_target_audiences: list[str] = Field(
-        ..., description="Core customer segments most likely to convert and benefit."
-    )
-    secondary_target_audiences: list[str] = Field(
-        ..., description="Adjacent or secondary customer segments with growth potential."
-    )
-    demographics_and_interests: list[str] = Field(
-        ..., description="Overall demographic breakdown and shared interests across segments."
-    )
-    customer_needs_and_pain_points: list[str] = Field(
-        ..., description="Key expectations, unmet needs, and friction points experienced by customers."
-    )
-    motivations_and_purchasing_behavior: list[str] = Field(
-        ..., description="Core buying drivers, objections, and booking/purchasing habits."
-    )
-    audience_personas: list[AudiencePersona] = Field(
-        ..., description="Concrete, actionable buyer/customer personas."
-    )
+    primary_target_audiences: list[str]
+    secondary_target_audiences: list[str]
+    demographics_and_interests: list[str]
+    customer_needs_and_pain_points: list[str]
+    motivations_and_purchasing_behavior: list[str]
+    audience_personas: list[AudiencePersona]
 
 
 class AudienceAnalysisOutput(BaseModel):
-    audience_analysis: AudienceAnalysisDetails = Field(
-        ..., description="Complete target audience analysis structured under the 'audience_analysis' key."
-    )
+    audience_analysis: AudienceAnalysisDetails
 
 
 audience_analyser_agent = create_agent(
@@ -88,24 +71,28 @@ audience_analyser_agent = create_agent(
 )
 
 
-class AudienceAnalyserInput(BaseModel):
-    brand_name: str = Field(..., min_length=1, description="The name of the brand to analyze.")
-    user_prompt: str = Field(..., min_length=1, description="The user's request or context for the analysis.")
-    business_niche: str = Field(..., min_length=1, description="The specific industry or business niche.")
-    industry_characteristics: list[str] = Field(
-        ..., min_length=1, description="Key characteristics and dynamics from the niche analysis."
-    )
-    business_challenges: list[str] = Field(
-        ..., min_length=1, description="Common pain points and challenges from the niche analysis."
-    )
-    typical_services_and_offerings: list[str] = Field(
-        ..., min_length=1, description="Standard services or products from the niche analysis."
-    )
-    relevant_terminology: list[str] = Field(
-        ..., min_length=1, description="Industry jargon and domain keywords from the niche analysis."
-    )
+class AudienceAnalyserNodeInput(BaseModel):
+    brand_name: str = Field(..., min_length=1)
+    user_prompt: str = Field(..., min_length=1)
+    business_niche: str = Field(..., min_length=1)
+    industry_characteristics: list[str] = Field(..., min_length=1)
+    business_challenges: list[str] = Field(..., min_length=1)
+    typical_services_and_offerings: list[str] = Field(..., min_length=1)
+    relevant_terminology: list[str] = Field(..., min_length=1)
+    audience_analysis: dict[str, Any] = Field(default_factory=dict)
 
-async def _analyze_audience(data: AudienceAnalyserInput) -> dict[str, dict[str, Any]]:
+
+async def audience_analyser_node(state: Any) -> dict[str, Any]:
+    """Pure LangGraph node supporting both initial generation and update mode with streaming."""
+    writer = get_stream_writer()
+    data = AudienceAnalyserNodeInput.model_validate(state)
+
+    writer({
+        "node": "audience_analyser_node",
+        "status": "started",
+        "message": f"Analyzing target audience for '{data.brand_name}'...",
+    })
+
     formatted_user_prompt = USER_PROMPT_TEMPLATE.format(
         brand_name=data.brand_name,
         user_prompt=data.user_prompt,
@@ -114,6 +101,7 @@ async def _analyze_audience(data: AudienceAnalyserInput) -> dict[str, dict[str, 
         business_challenges=json.dumps(data.business_challenges),
         typical_services_and_offerings=json.dumps(data.typical_services_and_offerings),
         relevant_terminology=json.dumps(data.relevant_terminology),
+        existing_audience_analysis=json.dumps(data.audience_analysis),
     )
 
     result = await audience_analyser_agent.ainvoke({
@@ -121,34 +109,44 @@ async def _analyze_audience(data: AudienceAnalyserInput) -> dict[str, dict[str, 
     })
 
     structured: AudienceAnalysisOutput = result["structured_response"]
-    return structured.model_dump()
+    output_dict = structured.model_dump()
+
+    writer({
+        "node": "audience_analyser_node",
+        "status": "completed",
+        "message": "Audience analysis completed.",
+        "data": output_dict,
+    })
+
+    return output_dict
 
 
-@tool("call_audience_analyser", args_schema=AudienceAnalyserInput)
+class AudienceAnalyserToolInput(BaseModel):
+    user_prompt: Optional[str] = Field(default=None, description="Updated user feedback for audience analysis.")
+    industry_characteristics: Optional[list[str]] = Field(default=None, description="Updated industry characteristics.")
+    business_challenges: Optional[list[str]] = Field(default=None, description="Updated business challenges.")
+    typical_services_and_offerings: Optional[list[str]] = Field(default=None, description="Updated services/offerings.")
+    relevant_terminology: Optional[list[str]] = Field(default=None, description="Updated terminology.")
+
+
+@tool("call_audience_analyser", args_schema=AudienceAnalyserToolInput)
 async def call_audience_analyser(
-    brand_name: str,
-    user_prompt: str,
-    business_niche: str,
-    industry_characteristics: list[str],
-    business_challenges: list[str],
-    typical_services_and_offerings: list[str],
-    relevant_terminology: list[str],
-) -> str:
-    """Analyze target audiences, demographics, pain points, purchasing behavior, and personas using niche analysis data."""
-    validated_input = AudienceAnalyserInput(
-        brand_name=brand_name,
-        user_prompt=user_prompt,
-        business_niche=business_niche,
-        industry_characteristics=industry_characteristics,
-        business_challenges=business_challenges,
-        typical_services_and_offerings=typical_services_and_offerings,
-        relevant_terminology=relevant_terminology,
+    runtime: ToolRuntime,
+    user_prompt: Optional[str] = None,
+    industry_characteristics: Optional[list[str]] = None,
+    business_challenges: Optional[list[str]] = None,
+    typical_services_and_offerings: Optional[list[str]] = None,
+    relevant_terminology: Optional[list[str]] = None,
+) -> Command:
+    """Start or re-run the pipeline from the Audience Analyser node and update downstream Brand Guideline."""
+    return await invoke_graph_from_node(
+        runtime=runtime,
+        start_node="audience_analyser_node",
+        updates={
+            "user_prompt": user_prompt,
+            "industry_characteristics": industry_characteristics,
+            "business_challenges": business_challenges,
+            "typical_services_and_offerings": typical_services_and_offerings,
+            "relevant_terminology": relevant_terminology,
+        },
     )
-    output_dict = await _analyze_audience(validated_input)
-    return json.dumps(output_dict)
-
-
-async def audience_analyser_node(state: Any) -> dict[str, Any]:
-    """LangGraph node function to run audience analysis directly from state with Pydantic validation."""
-    validated_input = AudienceAnalyserInput.model_validate(state)
-    return await _analyze_audience(validated_input)
