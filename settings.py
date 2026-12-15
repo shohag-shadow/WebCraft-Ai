@@ -61,19 +61,15 @@ class Fallback2ModelSettings(ModelConfig):
     REASONING_EFFORT: Optional[ReasoningLevel] = os.getenv("FALLBACK_2_REASONING_EFFORT")  # type: ignore
     MAX_RETRIES: int = int(os.getenv("FALLBACK_2_MAX_RETRIES", 1))
 
+class CelerySettings(BaseModel):
+    CELERY_BROKER_URL: str = os.getenv("CELERY_BROKER_URL", "redis://localhost:6379/0")
+    CELERY_RESULT_BACKEND: str = os.getenv(
+        "CELERY_RESULT_BACKEND", "redis://localhost:6379/1"
+    )
 
 database_settings = DatabaseSettings()
 auth_settings = AuthSettings()
 chat_model_settings = ChatModelSettings()
 fallback_1_settings = Fallback1ModelSettings()
 fallback_2_settings = Fallback2ModelSettings()
-
-if __name__ == "__main__":
-    all_settings = {
-        "database": database_settings.model_dump(),
-        "auth": auth_settings.model_dump(),
-        "chat_model": chat_model_settings.model_dump(),
-        "fallback_1": fallback_1_settings.model_dump(),
-        "fallback_2": fallback_2_settings.model_dump(),
-    }
-    print(json.dumps(all_settings, indent=2))
+celery_settings = CelerySettings()
