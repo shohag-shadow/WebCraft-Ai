@@ -8,25 +8,18 @@ from langchain.tools import tool, ToolRuntime
 from langgraph.config import get_stream_writer
 from langgraph.types import Command
 
-from agent.models import main_model, fallback_1, fallback_2
-from agent.schemas import invoke_graph_from_node
+from logging_config import traced_node
+from agent.models import main_model, fallback_1, fallback_2, main_api_key_middleware
+from agent.runtime import run_agent_call
+from agent.schemas import ApprovalQuestion, invoke_graph_from_node
 
 SYSTEM_PROMPT = """
-You are a Brand Guideline Agent.
-You can be invoked in two modes:
-1. INITIAL GENERATION: 'Existing Brand Guideline' is empty ({}). Synthesize all strategic inputs (Niche, Audience, Competitor, and SEO analyses) to generate a complete brand guideline from scratch.
-2. UPDATE / REFINEMENT: 'Existing Brand Guideline' already contains a previous guideline. Preserve approved brand elements while updating, refining, or adjusting specific sections (such as colors, typography, tone, positioning, or UI/UX direction) based on updated inputs or user feedback.
+Create or refine a concise brand guideline using only supplied business facts. Include
+positioning, tone, tagline, key messages, four brand colors, system-font recommendations,
+and a short visual direction for a static website.
 
-Include:
-- Brand positioning
-- Brand personality and tone of voice
-- Brand messaging
-- Brand color palette (primary, secondary, accent, background)
-- Typography recommendations (heading and body fonts)
-- Logo direction and visual identity
-- Image and illustration guidelines
-- UI/UX design direction
-- Design inspiration and visual references
+Return exactly 3 clear approval questions with 2-3 options each when applicable. Use the
+defined question types and stable snake_case ids; leave option `custom` fields null.
 """.strip()
 
 USER_PROMPT_TEMPLATE = PromptTemplate.from_template("""
@@ -57,7 +50,6 @@ Existing Brand Guideline (empty if first run):
 class ColorSwatch(BaseModel):
     name: str
     hex_code: str
-    usage: str
 
 
 class BrandColorPalette(BaseModel):
@@ -70,37 +62,32 @@ class BrandColorPalette(BaseModel):
 class TypographyRecommendations(BaseModel):
     heading_font: str
     body_font: str
-    pairing_rationale: str
-    hierarchy_guidelines: list[str]
 
 
 class BrandMessaging(BaseModel):
     tagline: str
-    elevator_pitch: str
-    key_messaging_pillars: list[str]
+    key_messaging_points: list[str] = Field(max_length=4)
 
 
 class BrandGuidelineDetails(BaseModel):
     brand_positioning: str
-    brand_personality_and_tone_of_voice: list[str]
+    brand_personality_and_tone_of_voice: list[str] = Field(max_length=4)
     brand_messaging: BrandMessaging
     color_palette: BrandColorPalette
     typography: TypographyRecommendations
-    logo_direction_and_visual_identity: list[str]
-    image_and_illustration_guidelines: list[str]
-    ui_ux_design_direction: list[str]
-    design_inspiration_and_visual_references: list[str]
+    visual_style_guidelines: list[str] = Field(max_length=4)
 
 
 class BrandGuidelineOutput(BaseModel):
     brand_guideline: BrandGuidelineDetails
+    approval_questions: list[ApprovalQuestion] = Field(min_length=3, max_length=3)
 
 
 brand_guideline_agent = create_agent(
     model=main_model,
     system_prompt=SYSTEM_PROMPT,
     response_format=BrandGuidelineOutput,
-    middleware=[ModelFallbackMiddleware(fallback_1, fallback_2)],
+    middleware=[ModelFallbackMiddleware(fallback_1, fallback_2), main_api_key_middleware],
 )
 
 
@@ -118,6 +105,7 @@ class BrandGuidelineNodeInput(BaseModel):
     brand_guideline: dict[str, Any] = Field(default_factory=dict)
 
 
+@traced_node
 async def brand_guideline_node(state: Any) -> dict[str, Any]:
     """Pure LangGraph node supporting both initial generation and update mode with streaming."""
     writer = get_stream_writer()
@@ -143,9 +131,11 @@ async def brand_guideline_node(state: Any) -> dict[str, Any]:
         existing_brand_guideline=json.dumps(data.brand_guideline),
     )
 
-    result = await brand_guideline_agent.ainvoke({
-        "messages": [{"role": "user", "content": formatted_user_prompt}]
-    })
+    result = await run_agent_call(
+        brand_guideline_agent,
+        {"messages": [{"role": "user", "content": formatted_user_prompt}]},
+        agent_name="brand_guideline_agent",
+    )
 
     structured: BrandGuidelineOutput = result["structured_response"]
     output_dict = structured.model_dump()
@@ -157,7 +147,11 @@ async def brand_guideline_node(state: Any) -> dict[str, Any]:
         "data": output_dict,
     })
 
-    return output_dict
+    return {
+        "brand_guideline": output_dict["brand_guideline"],
+        "brand_guideline_questions": output_dict["approval_questions"],
+        "analysis_completed": True,
+    }
 
 
 class BrandGuidelineToolInput(BaseModel):

@@ -8,20 +8,15 @@ from langchain.tools import tool, ToolRuntime
 from langgraph.config import get_stream_writer
 from langgraph.types import Command
 
-from agent.models import main_model, fallback_1, fallback_2
+from logging_config import traced_node
+from agent.models import main_model, fallback_1, fallback_2, main_api_key_middleware
+from agent.runtime import run_agent_call
 from agent.schemas import invoke_graph_from_node
 
 SYSTEM_PROMPT = """
-You are a niche analyser model.
-You can be invoked in two modes:
-1. INITIAL GENERATION: 'Existing Niche Analysis' fields are empty ([]). Generate a complete niche analysis from scratch based on the brand name, user prompt, and business niche.
-2. UPDATE / REFINEMENT: 'Existing Niche Analysis' already contains previous lists. Preserve valid insights while updating, refining, or expanding them to reflect the latest brand name, user prompt, or business niche.
-
-You must produce:
-- Industry characteristics
-- Business challenges
-- Typical services and offerings
-- Relevant terminology
+Analyze the supplied business niche for the named brand. Return concise, useful entries
+for industry characteristics, common challenges, typical offerings, and terminology.
+Refine existing entries when supplied; do not invent facts specific to the business.
 """.strip()
 
 USER_PROMPT_TEMPLATE = PromptTemplate.from_template("""
@@ -39,16 +34,16 @@ Existing Niche Analysis (empty lists if first run):
 
 class NicheAnalysisOutput(BaseModel):
     industry_characteristics: list[str] = Field(
-        ..., description="Key characteristics, trends, and dynamics of the industry."
+        ..., min_length=1, max_length=4, description="1-4 concise industry characteristics."
     )
     business_challenges: list[str] = Field(
-        ..., description="Common pain points, bottlenecks, and challenges faced in this niche."
+        ..., min_length=1, max_length=4, description="1-4 common niche challenges."
     )
     typical_services_and_offerings: list[str] = Field(
-        ..., description="Standard services, products, or solutions offered in this niche."
+        ..., min_length=1, max_length=5, description="1-5 typical services or products."
     )
     relevant_terminology: list[str] = Field(
-        ..., description="Important industry jargon, keywords, and domain-specific terms."
+        ..., min_length=1, max_length=6, description="1-6 useful industry terms."
     )
 
 
@@ -56,7 +51,7 @@ niche_analyser_agent = create_agent(
     model=main_model,
     system_prompt=SYSTEM_PROMPT,
     response_format=NicheAnalysisOutput,
-    middleware=[ModelFallbackMiddleware(fallback_1, fallback_2)],
+    middleware=[ModelFallbackMiddleware(fallback_1, fallback_2), main_api_key_middleware],
 )
 
 
@@ -70,6 +65,7 @@ class NicheAnalyserNodeInput(BaseModel):
     relevant_terminology: list[str] = Field(default_factory=list)
 
 
+@traced_node
 async def niche_analyser_node(state: Any) -> dict[str, Any]:
     """Pure LangGraph node supporting both initial generation and update mode with streaming."""
     writer = get_stream_writer()
@@ -91,9 +87,11 @@ async def niche_analyser_node(state: Any) -> dict[str, Any]:
         existing_relevant_terminology=json.dumps(data.relevant_terminology),
     )
 
-    result = await niche_analyser_agent.ainvoke({
-        "messages": [{"role": "user", "content": formatted_user_prompt}]
-    })
+    result = await run_agent_call(
+        niche_analyser_agent,
+        {"messages": [{"role": "user", "content": formatted_user_prompt}]},
+        agent_name="niche_analyser_agent",
+    )
 
     structured: NicheAnalysisOutput = result["structured_response"]
     output_dict = structured.model_dump()

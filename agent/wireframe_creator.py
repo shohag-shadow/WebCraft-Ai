@@ -8,17 +8,23 @@ from langchain.tools import tool, ToolRuntime
 from langgraph.config import get_stream_writer
 from langgraph.types import Command
 
-from agent.models import main_model, fallback_1, fallback_2
+from logging_config import traced_node
+from agent.models import (
+    main_model,
+    fallback_1,
+    fallback_2,
+    better_model,
+    better_api_key_middleware,
+)
+from agent.runtime import run_agent_call
 from agent.schemas import invoke_execution_graph_from_node
 
 SYSTEM_PROMPT = """
-You are a Website Architecture & Wireframe Agent.
-Your responsibility is strictly structural: define the sitemap, page hierarchy, navigation, section order, grid/layout patterns, functional widgets, and content slot specifications.
-DO NOT write final marketing copy, headlines, or body paragraphs—that will be handled downstream by the Content Agent. Instead, specify the structural purpose and content slot placeholders for each section.
-
-You can be invoked in two modes:
-1. INITIAL GENERATION: 'Existing Website Wireframe' is empty ({}). Create the complete structural wireframe from scratch.
-2. UPDATE / REFINEMENT: 'Existing Website Wireframe' already contains a structure. Refine layouts, pages, or navigation based on updated user feedback.
+Plan a useful static site with 2-3 distinct pages: Home first, plus only the most useful
+inner pages. Keep each page to 2-4 sections (home 3-4), each section to a unique id,
+order, type, and brief content-slot list. Use lowercase slugs. Do not write final copy,
+invent business facts, or add backend-dependent features. Preserve existing structure
+when editing, while keeping the site within 3 pages.
 """.strip()
 
 USER_PROMPT_TEMPLATE = PromptTemplate.from_template("""
@@ -26,51 +32,37 @@ Brand name: {brand_name}
 User Prompt: {user_prompt}
 Business niche: {business_niche}
 
-Approved Brand Guideline:
-{brand_guideline}
-
-Research Context:
-- Audience Analysis: {audience_analysis}
-- Competitor Analysis: {competitor_analysis}
-- SEO Analysis: {seo_analysis}
+SEO keywords:
+{seo_keywords}
 
 Existing Website Wireframe (empty if first run):
 {existing_website_wireframe}
 """.strip())
 
 
-class SitemapPage(BaseModel):
-    page_name: str
-    slug: str
-    parent_slug: str | None = None
-    page_goal: str
-    target_keywords: list[str]
-
-
 class WireframeSlot(BaseModel):
-    section_id: str = Field(..., description="Unique identifier (e.g., home_hero, home_features_grid).")
+    section_id: str = Field(..., description="Unique identifier (e.g., home_hero, home_features).")
     order: int
-    section_type: str = Field(..., description="Structural archetype (e.g., Hero Split, 3-Col Feature Grid, FAQ Accordion).")
-    layout_grid: str = Field(..., description="Grid/flex layout specification (e.g., 12-col desktop, 2-col 60/40 split).")
-    audience_need_addressed: str
+    section_type: str = Field(..., description="Simple section type (e.g., Hero, Feature List, About, Contact).")
     content_slots_needed: list[str] = Field(
-        ..., description="List of structural slots Content Agent must fill (e.g., ['h1_headline', 'subheadline', 'primary_cta', '3_feature_cards'])."
+        ..., description="Short content slots for this section (e.g., headline, short_text, cta_label)."
     )
-    interactive_components: list[str] = Field(default_factory=list)
 
 
 class PageBlueprint(BaseModel):
     page_name: str
     slug: str
-    sections: list[WireframeSlot]
+    page_goal: str
+    sections: list[WireframeSlot] = Field(min_length=2, max_length=4)
 
 
 class WebsiteWireframeDetails(BaseModel):
-    sitemap: list[SitemapPage]
-    header_navigation: list[str]
-    footer_navigation: list[str]
-    pages: list[PageBlueprint]
-    functional_requirements: list[str]
+    pages: list[PageBlueprint] = Field(
+        ...,
+        min_length=2,
+        max_length=3,
+        description="2 to 3 pages. Home first, inner pages fit the business.",
+    )
 
 
 class WebsiteWireframeOutput(BaseModel):
@@ -78,10 +70,10 @@ class WebsiteWireframeOutput(BaseModel):
 
 
 wireframe_agent = create_agent(
-    model=main_model,
+    model=better_model,
     system_prompt=SYSTEM_PROMPT,
     response_format=WebsiteWireframeOutput,
-    middleware=[ModelFallbackMiddleware(fallback_1, fallback_2)],
+    middleware=[ModelFallbackMiddleware(main_model, fallback_1, fallback_2), better_api_key_middleware],
 )
 
 
@@ -89,13 +81,21 @@ class WireframeNodeInput(BaseModel):
     brand_name: str = Field(..., min_length=1)
     user_prompt: str = Field(..., min_length=1)
     business_niche: str = Field(..., min_length=1)
-    brand_guideline: dict[str, Any] = Field(...)
-    audience_analysis: dict[str, Any] = Field(default_factory=dict)
-    competitor_analysis: dict[str, Any] = Field(default_factory=dict)
     seo_analysis: dict[str, Any] = Field(default_factory=dict)
     website_wireframe: dict[str, Any] = Field(default_factory=dict)
 
 
+def _seo_keywords(seo_analysis: Any) -> dict[str, Any]:
+    from agent.pages import unwrap_nested
+
+    seo = unwrap_nested(seo_analysis, "seo_analysis")
+    return {
+        "primary_keywords": seo.get("primary_keywords", []),
+        "secondary_keywords": seo.get("secondary_keywords", []),
+    }
+
+
+@traced_node
 async def website_wireframe_node(state: Any) -> dict[str, Any]:
     writer = get_stream_writer()
     data = WireframeNodeInput.model_validate(state)
@@ -103,21 +103,22 @@ async def website_wireframe_node(state: Any) -> dict[str, Any]:
     writer({
         "node": "website_wireframe_node",
         "status": "started",
-        "message": f"Building structural website wireframes for '{data.brand_name}'...",
+        "message": f"Building simple website wireframe for '{data.brand_name}'...",
     })
 
     prompt = USER_PROMPT_TEMPLATE.format(
         brand_name=data.brand_name,
         user_prompt=data.user_prompt,
         business_niche=data.business_niche,
-        brand_guideline=json.dumps(data.brand_guideline),
-        audience_analysis=json.dumps(data.audience_analysis),
-        competitor_analysis=json.dumps(data.competitor_analysis),
-        seo_analysis=json.dumps(data.seo_analysis),
+        seo_keywords=json.dumps(_seo_keywords(data.seo_analysis)),
         existing_website_wireframe=json.dumps(data.website_wireframe),
     )
 
-    result = await wireframe_agent.ainvoke({"messages": [{"role": "user", "content": prompt}]})
+    result = await run_agent_call(
+        wireframe_agent,
+        {"messages": [{"role": "user", "content": prompt}]},
+        agent_name="wireframe_agent",
+    )
     structured: WebsiteWireframeOutput = result["structured_response"]
     output_dict = structured.model_dump()
 
@@ -134,7 +135,7 @@ class WireframeToolInput(BaseModel):
     user_prompt: Optional[str] = Field(default=None, description="Feedback to refine wireframe structure.")
     start_full_execution: bool = Field(
         default=True,
-        description="If True, runs Wireframe + Design in parallel -> Content -> Generator -> QA. If False, starts from Wireframe -> Content -> Generator -> QA.",
+        description="If True, runs Wireframe + Design in parallel -> Content -> shared header/footer -> per-page Generator + QA. If False, starts from Wireframe.",
     )
 
 
@@ -144,7 +145,7 @@ async def call_website_wireframe(
     user_prompt: Optional[str] = None,
     start_full_execution: bool = True,
 ) -> Command:
-    """Start website execution (Wireframe + Design -> Content -> Website Generator -> QA) or re-run from Wireframe."""
+    """Start website execution (Wireframe + Design -> Content -> shared header/footer -> per-page Website Generator + QA) or re-run from Wireframe."""
     entry = "start_parallel" if start_full_execution else "website_wireframe_node"
     return await invoke_execution_graph_from_node(
         runtime=runtime,

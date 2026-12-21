@@ -8,22 +8,15 @@ from langchain.tools import tool, ToolRuntime
 from langgraph.config import get_stream_writer
 from langgraph.types import Command
 
-from agent.models import main_model, fallback_1, fallback_2
+from logging_config import traced_node
+from agent.models import main_model, fallback_1, fallback_2, main_api_key_middleware
+from agent.runtime import run_agent_call
 from agent.schemas import invoke_graph_from_node
 
 SYSTEM_PROMPT = """
-You are an SEO analysis model.
-You can be invoked in two modes:
-1. INITIAL GENERATION: 'Existing SEO Analysis' is empty ({}). Generate a complete SEO strategy and keyword plan from scratch using the brand context and niche analysis.
-2. UPDATE / REFINEMENT: 'Existing SEO Analysis' already contains previous output. Preserve valid keywords and architecture while updating, refining, or expanding the analysis to reflect any updated brand inputs, user instructions, or niche changes.
-
-Cover:
-- Primary and secondary keywords
-- Search intent breakdown
-- Relevant long-tail keywords
-- Recommended SEO-friendly website structure
-- Important landing pages and content topics
-- Initial SEO strategy
+Produce a compact SEO brief from the business and niche inputs: high-value keywords,
+search intent, up to 3 page topics, and a few practical recommendations. Refine existing
+analysis when supplied; avoid unsupported claims or keyword stuffing.
 """.strip()
 
 USER_PROMPT_TEMPLATE = PromptTemplate.from_template("""
@@ -51,18 +44,18 @@ class KeywordIntentItem(BaseModel):
 class LandingPageSuggestion(BaseModel):
     page_title: str
     suggested_slug: str
-    target_keywords: list[str]
+    target_keywords: list[str] = Field(max_length=4)
     purpose: str
 
 
 class SeoAnalysisDetails(BaseModel):
-    primary_keywords: list[str]
-    secondary_keywords: list[str]
-    long_tail_keywords: list[str]
-    search_intent_analysis: list[KeywordIntentItem]
-    recommended_website_structure: list[str]
-    landing_pages_and_content_topics: list[LandingPageSuggestion]
-    initial_seo_strategy: list[str]
+    primary_keywords: list[str] = Field(min_length=1, max_length=5)
+    secondary_keywords: list[str] = Field(max_length=5)
+    long_tail_keywords: list[str] = Field(max_length=5)
+    search_intent_analysis: list[KeywordIntentItem] = Field(max_length=4)
+    recommended_website_structure: list[str] = Field(max_length=3)
+    landing_pages_and_content_topics: list[LandingPageSuggestion] = Field(max_length=3)
+    initial_seo_strategy: list[str] = Field(max_length=3)
 
 
 class SeoAnalysisOutput(BaseModel):
@@ -73,7 +66,7 @@ seo_analyser_agent = create_agent(
     model=main_model,
     system_prompt=SYSTEM_PROMPT,
     response_format=SeoAnalysisOutput,
-    middleware=[ModelFallbackMiddleware(fallback_1, fallback_2)],
+    middleware=[ModelFallbackMiddleware(fallback_1, fallback_2), main_api_key_middleware],
 )
 
 
@@ -88,6 +81,7 @@ class SeoAnalyserNodeInput(BaseModel):
     seo_analysis: dict[str, Any] = Field(default_factory=dict)
 
 
+@traced_node
 async def seo_analyser_node(state: Any) -> dict[str, Any]:
     """Pure LangGraph node supporting both initial generation and update mode with streaming."""
     writer = get_stream_writer()
@@ -110,9 +104,11 @@ async def seo_analyser_node(state: Any) -> dict[str, Any]:
         existing_seo_analysis=json.dumps(data.seo_analysis),
     )
 
-    result = await seo_analyser_agent.ainvoke({
-        "messages": [{"role": "user", "content": formatted_user_prompt}]
-    })
+    result = await run_agent_call(
+        seo_analyser_agent,
+        {"messages": [{"role": "user", "content": formatted_user_prompt}]},
+        agent_name="seo_analyser_agent",
+    )
 
     structured: SeoAnalysisOutput = result["structured_response"]
     output_dict = structured.model_dump()

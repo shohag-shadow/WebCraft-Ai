@@ -8,21 +8,15 @@ from langchain.tools import tool, ToolRuntime
 from langgraph.config import get_stream_writer
 from langgraph.types import Command
 
-from agent.models import main_model, fallback_1, fallback_2
+from logging_config import traced_node
+from agent.models import main_model, fallback_1, fallback_2, main_api_key_middleware
+from agent.runtime import run_agent_call
 from agent.schemas import invoke_graph_from_node
 
 SYSTEM_PROMPT = """
-You are an audience analyser model.
-You can be invoked in two modes:
-1. INITIAL GENERATION: 'Existing Audience Analysis' is empty ({}). Generate a complete target audience analysis from scratch using the brand context and niche analysis.
-2. UPDATE / REFINEMENT: 'Existing Audience Analysis' already contains previous output. Preserve valid insights while updating, refining, or expanding the analysis to reflect any updated brand inputs, user instructions, or niche changes.
-
-Cover:
-- Primary and secondary target audiences
-- Audience demographics and interests where relevant
-- Customer needs, expectations, and pain points
-- Customer motivations and booking/purchasing behavior
-- Detailed audience personas
+Summarize the likely target audience from the brand and niche inputs. Return concise primary
+and secondary audiences, needs, motivations, and at most 2 distinct personas. Refine valid
+existing insights; do not invent facts about this specific business.
 """.strip()
 
 USER_PROMPT_TEMPLATE = PromptTemplate.from_template("""
@@ -44,19 +38,19 @@ Existing Audience Analysis (empty if first run):
 class AudiencePersona(BaseModel):
     name: str
     segment: str
-    demographics: list[str]
-    interests: list[str]
-    needs_and_pain_points: list[str]
-    motivations_and_buying_behavior: list[str]
+    demographics: list[str] = Field(max_length=3)
+    interests: list[str] = Field(max_length=3)
+    needs_and_pain_points: list[str] = Field(max_length=3)
+    motivations_and_buying_behavior: list[str] = Field(max_length=3)
 
 
 class AudienceAnalysisDetails(BaseModel):
-    primary_target_audiences: list[str]
-    secondary_target_audiences: list[str]
-    demographics_and_interests: list[str]
-    customer_needs_and_pain_points: list[str]
-    motivations_and_purchasing_behavior: list[str]
-    audience_personas: list[AudiencePersona]
+    primary_target_audiences: list[str] = Field(max_length=4)
+    secondary_target_audiences: list[str] = Field(max_length=3)
+    demographics_and_interests: list[str] = Field(max_length=4)
+    customer_needs_and_pain_points: list[str] = Field(max_length=4)
+    motivations_and_purchasing_behavior: list[str] = Field(max_length=4)
+    audience_personas: list[AudiencePersona] = Field(max_length=2)
 
 
 class AudienceAnalysisOutput(BaseModel):
@@ -67,7 +61,7 @@ audience_analyser_agent = create_agent(
     model=main_model,
     system_prompt=SYSTEM_PROMPT,
     response_format=AudienceAnalysisOutput,
-    middleware=[ModelFallbackMiddleware(fallback_1, fallback_2)],
+    middleware=[ModelFallbackMiddleware(fallback_1, fallback_2), main_api_key_middleware],
 )
 
 
@@ -82,6 +76,7 @@ class AudienceAnalyserNodeInput(BaseModel):
     audience_analysis: dict[str, Any] = Field(default_factory=dict)
 
 
+@traced_node
 async def audience_analyser_node(state: Any) -> dict[str, Any]:
     """Pure LangGraph node supporting both initial generation and update mode with streaming."""
     writer = get_stream_writer()
@@ -104,9 +99,11 @@ async def audience_analyser_node(state: Any) -> dict[str, Any]:
         existing_audience_analysis=json.dumps(data.audience_analysis),
     )
 
-    result = await audience_analyser_agent.ainvoke({
-        "messages": [{"role": "user", "content": formatted_user_prompt}]
-    })
+    result = await run_agent_call(
+        audience_analyser_agent,
+        {"messages": [{"role": "user", "content": formatted_user_prompt}]},
+        agent_name="audience_analyser_agent",
+    )
 
     structured: AudienceAnalysisOutput = result["structured_response"]
     output_dict = structured.model_dump()

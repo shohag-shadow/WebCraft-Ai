@@ -8,17 +8,17 @@ from langchain.tools import tool, ToolRuntime
 from langgraph.config import get_stream_writer
 from langgraph.types import Command
 
-from agent.models import main_model, fallback_1, fallback_2
+from logging_config import traced_node
+from agent.models import main_model, fallback_1, fallback_2, main_api_key_middleware
+from agent.pages import unwrap_nested
+from agent.runtime import run_agent_call
 from agent.schemas import invoke_execution_graph_from_node
 
 SYSTEM_PROMPT = """
-You are a Website Copywriting & Content Agent.
-You receive the structural Website Wireframe, the UI Design System, the approved Brand Guideline (tone of voice & messaging), and SEO keywords.
-Write complete, conversion-focused, SEO-optimized website copy filling every single page and `section_id` defined in the Website Wireframe.
-
-You can be invoked in two modes:
-1. INITIAL GENERATION: 'Existing Website Content' is empty ({}). Write all copy from scratch.
-2. UPDATE / REFINEMENT: 'Existing Website Content' already exists. Refine specific headlines, CTAs, or page copy based on user feedback while preserving approved sections.
+Write brief, useful copy for every supplied page and section, preserving slugs and order.
+Use the approved tone and keywords naturally. Never invent business facts; keep unknown
+details general. Use one short headline, 1-2 sentences, and at most 3 list items per
+section. Return no extra pages or sections, and preserve existing approved copy.
 """.strip()
 
 USER_PROMPT_TEMPLATE = PromptTemplate.from_template("""
@@ -29,17 +29,11 @@ Business niche: {business_niche}
 Approved Brand Guideline:
 {brand_guideline}
 
-SEO Analysis:
-{seo_analysis}
-
-Audience Analysis:
-{audience_analysis}
+SEO keywords:
+{seo_keywords}
 
 Website Wireframe (fill every page and section_id):
 {website_wireframe}
-
-Design System Context:
-{design_system}
 
 Existing Website Content (empty if first run):
 {existing_website_content}
@@ -48,27 +42,27 @@ Existing Website Content (empty if first run):
 
 class SectionCopy(BaseModel):
     section_id: str = Field(..., description="Must match section_id from Website Wireframe.")
-    eyebrow: str | None = None
-    headline: str
-    subheadline: str | None = None
-    body_paragraphs: list[str] = Field(default_factory=list)
-    bullet_items: list[str] = Field(default_factory=list)
-    primary_cta_label: str | None = None
-    secondary_cta_label: str | None = None
-    image_alt_text: str | None = None
+    headline: str = Field(..., max_length=100)
+    body: str = Field(..., max_length=280, description="1-2 short sentences.")
+    items: list[str] = Field(
+        default_factory=list,
+        max_length=3,
+        description="At most 3 short points when the section asks for a list.",
+    )
+    cta_label: str | None = Field(default=None, max_length=40)
 
 
 class PageCopy(BaseModel):
     slug: str
-    meta_title: str
-    meta_description: str
-    sections: list[SectionCopy]
+    meta_title: str = Field(..., max_length=60)
+    meta_description: str = Field(..., max_length=160)
+    sections: list[SectionCopy] = Field(min_length=2, max_length=4)
 
 
 class WebsiteContentDetails(BaseModel):
-    global_navbar_cta: str
-    global_footer_tagline: str
-    pages: list[PageCopy]
+    global_navbar_cta: str = Field(..., max_length=40)
+    global_footer_tagline: str = Field(..., max_length=120)
+    pages: list[PageCopy] = Field(min_length=2, max_length=3)
 
 
 class WebsiteContentOutput(BaseModel):
@@ -79,7 +73,7 @@ content_agent = create_agent(
     model=main_model,
     system_prompt=SYSTEM_PROMPT,
     response_format=WebsiteContentOutput,
-    middleware=[ModelFallbackMiddleware(fallback_1, fallback_2)],
+    middleware=[ModelFallbackMiddleware(fallback_1, fallback_2), main_api_key_middleware],
 )
 
 
@@ -89,12 +83,20 @@ class ContentNodeInput(BaseModel):
     business_niche: str = Field(..., min_length=1)
     brand_guideline: dict[str, Any] = Field(...)
     seo_analysis: dict[str, Any] = Field(default_factory=dict)
-    audience_analysis: dict[str, Any] = Field(default_factory=dict)
     website_wireframe: dict[str, Any] = Field(...)
-    design_system: dict[str, Any] = Field(...)
     website_content: dict[str, Any] = Field(default_factory=dict)
 
 
+def _seo_keywords(seo_analysis: Any) -> dict[str, Any]:
+    seo = unwrap_nested(seo_analysis, "seo_analysis")
+    return {
+        "primary_keywords": seo.get("primary_keywords", []),
+        "secondary_keywords": seo.get("secondary_keywords", []),
+        "long_tail_keywords": seo.get("long_tail_keywords", []),
+    }
+
+
+@traced_node
 async def content_generator_node(state: Any) -> dict[str, Any]:
     writer = get_stream_writer()
     data = ContentNodeInput.model_validate(state)
@@ -102,7 +104,7 @@ async def content_generator_node(state: Any) -> dict[str, Any]:
     writer({
         "node": "content_generator_node",
         "status": "started",
-        "message": f"Writing SEO-aligned website copy for '{data.brand_name}'...",
+        "message": f"Writing website copy for '{data.brand_name}'...",
     })
 
     prompt = USER_PROMPT_TEMPLATE.format(
@@ -110,14 +112,16 @@ async def content_generator_node(state: Any) -> dict[str, Any]:
         user_prompt=data.user_prompt,
         business_niche=data.business_niche,
         brand_guideline=json.dumps(data.brand_guideline),
-        seo_analysis=json.dumps(data.seo_analysis),
-        audience_analysis=json.dumps(data.audience_analysis),
+        seo_keywords=json.dumps(_seo_keywords(data.seo_analysis)),
         website_wireframe=json.dumps(data.website_wireframe),
-        design_system=json.dumps(data.design_system),
         existing_website_content=json.dumps(data.website_content),
     )
 
-    result = await content_agent.ainvoke({"messages": [{"role": "user", "content": prompt}]})
+    result = await run_agent_call(
+        content_agent,
+        {"messages": [{"role": "user", "content": prompt}]},
+        agent_name="content_agent",
+    )
     structured: WebsiteContentOutput = result["structured_response"]
     output_dict = structured.model_dump()
 
