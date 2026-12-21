@@ -1,5 +1,12 @@
 # Brand Strategy & Website Wireframe Generator
 
+## Generated websites
+
+Generated sites contain 2-3 responsive static HTML pages with inline CSS, accessible
+navigation, and modern hover/focus styling. When photography is useful, the page
+generator uses deterministic Picsum placeholder image URLs; viewing those images
+requires an internet connection. No external scripts, stylesheets, or fonts are loaded.
+
 ## Prerequisites
 - Python 3.11+
 - PostgreSQL (running on `localhost:5432`)
@@ -18,6 +25,9 @@ pip install -r requirements.txt
 Create a `.env` file in the project root:
 
 ```dotenv
+# Optional: comma-separated API keys used in round-robin order, one per model request
+API_KEYS_LIST=key1,key2,key3
+
 # Database
 DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5432/helpflow_db
 
@@ -48,6 +58,15 @@ FALLBACK_2_MODEL_PROVIDER=anthropic
 FALLBACK_2_API_KEY=your-fallback-2-api-key
 FALLBACK_2_TEMPERATURE=0.0
 FALLBACK_2_MAX_RETRIES=1
+
+# Better Model (website wireframe, website code, QA review)
+BETTER_MODEL_NAME=your-model-name
+BETTER_MODEL_PROVIDER=openai
+BETTER_MODEL_BASE_URL=your-model-base-url
+BETTER_MODEL_API_KEY=your-better-model-api-key
+BETTER_MODEL_TEMPERATURE=0.0
+BETTER_MODEL_REASONING_EFFORT=medium
+BETTER_MODEL_MAX_RETRIES=1
 ```
 
 ## 2. Start Required Services
@@ -66,7 +85,7 @@ Open two terminals with your virtual environment activated:
 
 **Terminal 1 — Start the Celery Worker:**
 ```bash
-celery -A services.celery:celery_app worker --loglevel=info --pool=solo
+PYTHONPATH=. celery -A services.celery:celery_app worker --loglevel=info --pool=solo
 
 ```
 

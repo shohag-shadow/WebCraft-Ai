@@ -1,70 +1,249 @@
-from typing import Literal
+import logging
+from typing import Any
 from langgraph.graph import StateGraph, START, END
+from langgraph.types import Send
 
-from agent.schemas import ExecutionState
+from agent.pages import build_page_specs, content_globals
+from agent.schemas import ExecutionNodeName, ExecutionState
 from agent.wireframe_creator import website_wireframe_node
 from agent.design_system import design_system_node
 from agent.content_generator import content_generator_node
-from agent.website_generator import website_generator_node
-from agent.qa_reviewer import qa_reviewer_node
+from agent.page_pipeline import page_pipeline_graph
+from agent.shared_components import (
+    MAX_SHARED_QA_ATTEMPTS,
+    shared_components_node,
+    shared_components_qa_node,
+)
 
-MAX_QA_ATTEMPTS = 3
+logger = logging.getLogger(__name__)
 
 
-def route_execution_start(state: ExecutionState) -> str | list[str]:
+def _existing_page_html(state: ExecutionState) -> list[str]:
+    website = state.get("generated_website") or {}
+    if not isinstance(website, dict):
+        return []
+    pages = website.get("pages")
+    if isinstance(pages, list):
+        return [page for page in pages if isinstance(page, str)]
+    html = website.get("html")
+    return [html] if isinstance(html, str) and html else []
+
+
+def _dispatch_page_sends(
+    state: ExecutionState,
+    *,
+    qa_first: bool = False,
+    use_existing_html: bool = False,
+) -> list[Send]:
+    """Create one Send task per page for the generator + QA pipeline."""
+    specs = build_page_specs(
+        state.get("website_wireframe", {}),
+        state.get("website_content", {}),
+    )
+    if not specs:
+        raise ValueError("Cannot generate pages: wireframe and website content contain no page specs.")
+    if not qa_first and len(specs) < 2:
+        raise ValueError("Website generation requires at least two page specs.")
+    existing_pages = _existing_page_html(state) if use_existing_html or qa_first else []
+    global_content = content_globals(state.get("website_content", {}))
+
+    sends: list[Send] = []
+    for spec in specs:
+        order = int(spec["order"])
+        existing_html = existing_pages[order] if order < len(existing_pages) else ""
+        payload = {
+            "brand_name": state.get("brand_name", ""),
+            "user_prompt": state.get("user_prompt", ""),
+            "design_system": state.get("design_system", {}),
+            "shared_components": state.get("shared_components", {}),
+            "global_content": global_content,
+            "all_pages": spec["all_pages"],
+            "page_name": spec["page_name"],
+            "page_slug": spec["slug"],
+            "page_file_name": spec["file_name"],
+            "page_order": order,
+            "page_wireframe": spec["blueprint"],
+            "page_content": spec["copy"],
+            "existing_html": existing_html,
+            "qa_first": qa_first and bool(existing_html),
+        }
+        sends.append(Send("page_pipeline_node", payload))
+
+    logger.info("Dispatching per-page pipeline: pages=%d qa_first=%s", len(sends), qa_first)
+    return sends
+
+
+def route_after_shared_qa(state: ExecutionState) -> str | list[Send]:
+    """Repair shared components until QA passes, then fan out page generation."""
+    passed = bool(state.get("shared_qa_passed"))
+    attempts = int(state.get("shared_qa_attempts", 0) or 0)
+    if passed:
+        logger.info("Shared layout QA passed after %d attempt(s)", attempts)
+        return _dispatch_page_sends(state, qa_first=False)
+    if attempts < MAX_SHARED_QA_ATTEMPTS:
+        logger.warning(
+            "Shared layout QA failed; repairing shared components (attempt %d/%d)",
+            attempts,
+            MAX_SHARED_QA_ATTEMPTS,
+        )
+        return "shared_components_node"
+    logger.error(
+        "Shared layout QA failed after %d attempts; continuing with last shared components",
+        attempts,
+    )
+    return _dispatch_page_sends(state, qa_first=False)
+
+
+def route_execution_start(state: ExecutionState) -> str | list[str] | list[Send]:
     start_node = state.get("start_node", "start_parallel")
     if start_node == "start_parallel":
+        logger.info("Execution graph starting in parallel: website_wireframe_node + design_system_node")
         return ["website_wireframe_node", "design_system_node"]
+    if start_node == "website_generator_node":
+        logger.info("Execution graph starting per-page generation for all pages")
+        return _dispatch_page_sends(state, qa_first=False, use_existing_html=True)
+    if start_node == "qa_reviewer_node":
+        logger.info("Execution graph starting per-page QA on existing pages")
+        return _dispatch_page_sends(state, qa_first=True, use_existing_html=True)
+    logger.info("Execution graph starting at node=%s", start_node)
     return start_node
 
 
-def route_after_qa(state: ExecutionState) -> Literal["website_generator_node", "__end__"]:
-    if state.get("qa_passed", False):
-        return END
+async def execution_finalize_node(state: ExecutionState) -> dict[str, Any]:
+    """Collect parallel page results, skip nothing, and finish the execution graph."""
+    results = sorted(
+        state.get("page_results") or [],
+        key=lambda item: int(item.get("order", 0)) if isinstance(item, dict) else 0,
+    )
+    pages_html = [
+        str(item.get("html", ""))
+        for item in results
+        if isinstance(item, dict) and str(item.get("html", "")).strip()
+    ]
+    qa_pages: dict[str, Any] = {}
+    errors: list[dict[str, Any]] = []
+    attempts = 0
+    for item in results:
+        if not isinstance(item, dict):
+            continue
+        slug = str(item.get("slug") or "")
+        report = item.get("qa_report") or {}
+        if isinstance(report, dict):
+            qa_pages[slug] = report
+            for error in report.get("errors") or []:
+                if isinstance(error, dict):
+                    errors.append({"page": slug, **error})
+                else:
+                    errors.append({"page": slug, "description": str(error)})
+        attempts = max(attempts, int(item.get("qa_attempts", 0) or 0))
 
-    if state.get("qa_attempts", 0) < MAX_QA_ATTEMPTS:
-        return "website_generator_node"
+    shared_report = state.get("shared_qa_report") or {}
+    shared_passed = bool(state.get("shared_qa_passed", True))
+    shared_attempts = int(state.get("shared_qa_attempts", 0) or 0)
+    if isinstance(shared_report, dict):
+        for error in shared_report.get("errors") or []:
+            if isinstance(error, dict):
+                errors.insert(0, {"page": "shared", **error})
+            else:
+                errors.insert(0, {"page": "shared", "description": str(error)})
+        attempts = max(attempts, shared_attempts)
 
-    # Max 3 attempts reached -> exit to Manager Agent for escalation/handling
-    return END
+    qa_passed = (
+        bool(results)
+        and all(bool(item.get("qa_passed")) for item in results)
+        and shared_passed
+    )
+    page_list = [
+        {
+            "slug": str(item.get("slug") or ""),
+            "page_name": str(item.get("page_name") or ""),
+            "file_name": str(item.get("file_name") or ""),
+        }
+        for item in results
+        if isinstance(item, dict) and str(item.get("html", "")).strip()
+    ]
+    generated_website = {
+        "pages": pages_html,
+        "html": pages_html[0] if pages_html else "",
+        "page_list": page_list,
+    }
+    qa_report = {
+        "passed": qa_passed,
+        "pages": qa_pages,
+        "shared": shared_report if isinstance(shared_report, dict) else {},
+        "errors": errors,
+        "summary": (
+            f"QA {'PASSED' if qa_passed else 'FAILED'} for {len(results)} page(s) "
+            f"and shared layout."
+        ),
+    }
+    logger.info(
+        "Execution finalize: pages=%d html_chars=%d qa_passed=%s attempts=%d errors=%d",
+        len(pages_html),
+        sum(len(page) for page in pages_html),
+        qa_passed,
+        attempts,
+        len(errors),
+    )
+    return {
+        "generated_website": generated_website,
+        "qa_report": qa_report,
+        "qa_passed": qa_passed,
+        "qa_attempts": attempts,
+        "execution_completed": True,
+    }
 
 
-builder = StateGraph(ExecutionState)
+def build_execution_graph(
+    checkpointer=None,
+    start_node: ExecutionNodeName = "start_parallel",
+):
+    """Build the execution graph, optionally bound to a LangGraph checkpointer."""
+    builder = StateGraph(ExecutionState)
 
-builder.add_node(website_wireframe_node)
-builder.add_node(design_system_node)
-builder.add_node(content_generator_node)
-builder.add_node(website_generator_node)
-builder.add_node(qa_reviewer_node)
+    builder.add_node(website_wireframe_node)
+    builder.add_node(design_system_node)
+    builder.add_node(content_generator_node)
+    builder.add_node(shared_components_node)
+    builder.add_node(shared_components_qa_node)
+    builder.add_node("page_pipeline_node", page_pipeline_graph)
+    builder.add_node(execution_finalize_node)
 
-# Dynamic entry: runs [wireframe, design] in parallel by default, or starts at any single node
-builder.add_conditional_edges(
-    START,
-    route_execution_start,
-    {
-        "website_wireframe_node": "website_wireframe_node",
-        "design_system_node": "design_system_node",
-        "content_generator_node": "content_generator_node",
-        "website_generator_node": "website_generator_node",
-        "qa_reviewer_node": "qa_reviewer_node",
-    },
-)
+    builder.add_conditional_edges(
+        START,
+        route_execution_start,
+        {
+            "website_wireframe_node": "website_wireframe_node",
+            "design_system_node": "design_system_node",
+            "content_generator_node": "content_generator_node",
+            "page_pipeline_node": "page_pipeline_node",
+        },
+    )
 
-# Fan-in: waits for both wireframe and design to complete before writing content
-builder.add_edge(["website_wireframe_node", "design_system_node"], "content_generator_node")
+    # Join both parallel inputs for a full run. A targeted rerun starts with only
+    # one upstream node, so its graph must not wait for an upstream node that did
+    # not run.
+    if start_node == "start_parallel":
+        builder.add_edge(
+            ["website_wireframe_node", "design_system_node"],
+            "content_generator_node",
+        )
+    elif start_node in {"website_wireframe_node", "design_system_node"}:
+        builder.add_edge(start_node, "content_generator_node")
 
-# Content -> Website Generator -> QA Reviewer
-builder.add_edge("content_generator_node", "website_generator_node")
-builder.add_edge("website_generator_node", "qa_reviewer_node")
+    # Content -> shared items -> special shared QA -> one dynamic Send task per page
+    builder.add_edge("content_generator_node", "shared_components_node")
+    builder.add_edge("shared_components_node", "shared_components_qa_node")
+    builder.add_conditional_edges(
+        "shared_components_qa_node",
+        route_after_shared_qa,
+    )
 
-# QA Loop: retry website_generator_node up to 3 times on failure, otherwise END
-builder.add_conditional_edges(
-    "qa_reviewer_node",
-    route_after_qa,
-    {
-        "website_generator_node": "website_generator_node",
-        END: END,
-    },
-)
+    # Fan-in: wait for all per-page pipelines, then collect results
+    builder.add_edge("page_pipeline_node", "execution_finalize_node")
+    builder.add_edge("execution_finalize_node", END)
 
-execution_graph = builder.compile()
+    return builder.compile(checkpointer=checkpointer)
+
+
+execution_graph = build_execution_graph()
