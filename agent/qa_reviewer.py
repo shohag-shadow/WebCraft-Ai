@@ -5,48 +5,62 @@ from langchain.agents import create_agent
 from langchain.agents.middleware import ModelFallbackMiddleware
 from langchain_core.prompts import PromptTemplate
 from langchain.tools import tool, ToolRuntime
-from langgraph.config import get_stream_writer
 from langgraph.types import Command
 
-from agent.models import main_model, fallback_1, fallback_2
+from agent.models import (
+    main_model,
+    fallback_1,
+    fallback_2,
+    better_model,
+    better_api_key_middleware,
+)
+from agent.runtime import run_agent_call
 from agent.schemas import invoke_execution_graph_from_node
 
 SYSTEM_PROMPT = """
-You are a Website QA & Compliance Reviewer Agent.
-Audit the Generated Website code against:
-1. Website Wireframe (all required pages, sections, navigation links, and interactive features present)
-2. Design System (exact approved hex colors, font families, and component styles applied)
-3. Website Content (all headlines, body copy, meta tags, and CTAs accurately included without placeholder lorem ipsum)
-4. Technical Quality (valid syntax, responsive layout classes, semantic HTML, accessibility alt tags, no broken internal links)
-5. All the things are aligned, properly positioned and not inerrupting another element or overlaying.
-
-Set `passed=True` ONLY if there are zero critical or major issues. Otherwise set `passed=False` and list clear, actionable errors in `errors` so the Website Generator can fix them.
+Audit one page for major failures only: required sections/copy/order, design tokens and
+responsive styling, unchanged shared navigation, exact filenames, body slug, and basic
+accessibility. Permit only Picsum image URLs from the image tool. Reject other external
+assets, scripts, forms, data-sending behavior, more than 3 pages, or backend features.
+Ignore stylistic preferences. Pass unless a major issue exists; return short, actionable
+repair instructions and no issues from other pages.
 """.strip()
 
 USER_PROMPT_TEMPLATE = PromptTemplate.from_template("""
-Website Wireframe:
-{website_wireframe}
+All Pages (expected file names):
+{all_pages}
+
+Current Page:
+- Page name: {page_name}
+- Slug: {page_slug}
+- File name: {page_file_name}
+
+Page Wireframe:
+{page_wireframe}
 
 Design System:
 {design_system}
 
-Website Content:
-{website_content}
+Shared Components (must be included unchanged):
+{shared_components}
 
-Generated Website:
-{generated_website}
+Page Content:
+{page_content}
+
+Generated Page HTML:
+{page_html}
 """.strip())
 
 
 class QaIssue(BaseModel):
     severity: str = Field(..., description="critical, major, or minor")
-    file_path: str
+    location: str = Field(..., description="Section id or element description where the issue is.")
     description: str
     fix_instruction: str
 
 
 class QaReportDetails(BaseModel):
-    passed: bool = Field(..., description="True if website meets all wireframe, design, content, and code standards.")
+    passed: bool = Field(..., description="True if the page meets all wireframe, design, content, and code standards.")
     score: int = Field(..., ge=0, le=100)
     errors: list[QaIssue] = Field(default_factory=list, description="Blocking issues that must be fixed.")
     summary: str
@@ -57,61 +71,49 @@ class QaReviewOutput(BaseModel):
 
 
 qa_agent = create_agent(
-    model=main_model,
+    model=better_model,
     system_prompt=SYSTEM_PROMPT,
     response_format=QaReviewOutput,
-    middleware=[ModelFallbackMiddleware(fallback_1, fallback_2)],
+    middleware=[ModelFallbackMiddleware(main_model, fallback_1, fallback_2), better_api_key_middleware],
 )
 
 
-class QaNodeInput(BaseModel):
-    website_wireframe: dict[str, Any] = Field(...)
-    design_system: dict[str, Any] = Field(...)
-    website_content: dict[str, Any] = Field(...)
-    generated_website: dict[str, Any] = Field(...)
-    qa_attempts: int = Field(default=0)
-
-
-async def qa_reviewer_node(state: Any) -> dict[str, Any]:
-    writer = get_stream_writer()
-    data = QaNodeInput.model_validate(state)
-    current_attempt = data.qa_attempts + 1
-
-    writer({
-        "node": "qa_reviewer_node",
-        "status": "started",
-        "message": f"Running QA audit on generated website (Attempt {current_attempt}/3)...",
-    })
-
+async def review_page(
+    *,
+    all_pages: list[dict[str, Any]],
+    page_name: str,
+    page_slug: str,
+    page_file_name: str,
+    page_wireframe: dict[str, Any],
+    design_system: dict[str, Any],
+    shared_components: dict[str, Any] | None = None,
+    page_content: dict[str, Any],
+    page_html: str,
+) -> dict[str, Any]:
+    """Run QA on one page and return the report details."""
     prompt = USER_PROMPT_TEMPLATE.format(
-        website_wireframe=json.dumps(data.website_wireframe),
-        design_system=json.dumps(data.design_system),
-        website_content=json.dumps(data.website_content),
-        generated_website=json.dumps(data.generated_website),
+        all_pages=json.dumps(all_pages),
+        page_name=page_name,
+        page_slug=page_slug,
+        page_file_name=page_file_name,
+        page_wireframe=json.dumps(page_wireframe),
+        design_system=json.dumps(design_system),
+        shared_components=json.dumps(shared_components or {}),
+        page_content=json.dumps(page_content),
+        page_html=page_html,
     )
-
-    result = await qa_agent.ainvoke({"messages": [{"role": "user", "content": prompt}]})
+    result = await run_agent_call(
+        qa_agent,
+        {"messages": [{"role": "user", "content": prompt}]},
+        agent_name=f"qa_agent[{page_slug}]",
+    )
     structured: QaReviewOutput = result["structured_response"]
-    report_dict = structured.model_dump()
-    passed = structured.qa_report.passed
-
-    writer({
-        "node": "qa_reviewer_node",
-        "status": "completed",
-        "message": f"QA {'PASSED' if passed else 'FAILED'} (Attempt {current_attempt}/3, Score: {structured.qa_report.score}/100).",
-        "data": report_dict,
-    })
-
-    return {
-        "qa_report": report_dict,
-        "qa_passed": passed,
-        "qa_attempts": current_attempt,
-    }
+    return structured.qa_report.model_dump()
 
 
 @tool("call_qa_reviewer")
 async def call_qa_reviewer(runtime: ToolRuntime) -> Command:
-    """Run QA audit on the current generated website (and trigger auto-repair up to 3 attempts if it fails)."""
+    """Audit the current generated website and repair major issues within the configured retry limit."""
     return await invoke_execution_graph_from_node(
         runtime=runtime,
         start_node="qa_reviewer_node",

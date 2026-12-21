@@ -1,119 +1,189 @@
 import json
+import re
 from typing import Any, Optional
 from pydantic import BaseModel, Field
 from langchain.agents import create_agent
 from langchain.agents.middleware import ModelFallbackMiddleware
 from langchain_core.prompts import PromptTemplate
 from langchain.tools import tool, ToolRuntime
+from langchain.messages import ToolMessage
 from langgraph.config import get_stream_writer
 from langgraph.types import Command
 
-from agent.models import main_model, fallback_1, fallback_2
+from agent.models import (
+    main_model,
+    fallback_1,
+    fallback_2,
+    better_model,
+    better_api_key_middleware,
+)
+from agent.runtime import run_agent_call
 from agent.schemas import invoke_execution_graph_from_node
+from agent.image_generation import fake_image_generation_tool
 
 SYSTEM_PROMPT = """
-You are a Senior Frontend Website Generator Agent.
-Generate clean, responsive, production-ready frontend code (HTML/Tailwind CSS/JS or modular React/Next.js files) implementing:
-- The exact layout structure from Website Wireframe
-- The exact hex color codes, fonts, and component tokens from Design System
-- Every piece of copy, metadata, and CTA from Website Content
+You are a Website Page Generator Agent.
+Create one concise, polished static HTML page. Return only `html_parts` for one complete
+document. Use inline CSS and the supplied design tokens; keep the code lean (roughly
+4-6 KB of HTML per page), responsive, and visually modern with a strong hero, clean cards,
+clear hierarchy, and hover/focus-visible states.
 
-CRITICAL QA REPAIR MODE:
-If 'QA Report' contains errors or failed checks (`qa_passed` is False), inspect every listed error in `qa_report` and fix all structural, styling, content, accessibility, or broken link issues in your generated code.
+Follow the supplied sections and copy; do not add pages, facts, or backend features. Include
+the shared header/footer unchanged and link pages using their exact filenames. Add the
+requested body slug. Use semantic accessible HTML, one h1, and no JavaScript, forms, or
+data-sending behavior. Use only system fonts and inline SVG icons.
+
+If imagery helps, call `fake_image_generation_agent` once for a small batch and use only
+its Picsum URLs in lazy-loaded, sized `<img>` elements. No other external assets or links.
+When repairing, fix reported major issues while retaining working markup.
 """.strip()
 
 USER_PROMPT_TEMPLATE = PromptTemplate.from_template("""
 Brand name: {brand_name}
-User Prompt: {user_prompt}
-
-Website Wireframe:
-{website_wireframe}
-
-Design System:
-{design_system}
-
-Website Content:
-{website_content}
-
-Previous Generated Website (empty if first run):
-{existing_generated_website}
-
-QA Report & Errors to Fix (empty if first run):
-{qa_report}
+Request: {user_prompt}
+Design: {design_system}
+Shared header/footer: {shared_components}
+Pages and filenames: {all_pages}
+Current page: {page_name} ({page_slug}, {page_file_name})
+Wireframe: {page_wireframe}
+Copy: {page_content}
+Global copy: {global_content}
+Previous HTML: {existing_html}
+QA fixes: {qa_report}
 """.strip())
 
 
-class GeneratedFile(BaseModel):
-    file_path: str = Field(..., description="Relative file path (e.g., index.html, styles.css, app/page.tsx).")
-    language: str = Field(..., description="Code language (html, css, tsx, js).")
-    code: str = Field(..., description="Complete, runnable file contents.")
-
-
-class GeneratedWebsiteDetails(BaseModel):
-    framework: str = Field(..., description="Target stack used (e.g., HTML5 + Tailwind CSS + Vanilla JS).")
-    files: list[GeneratedFile] = Field(..., description="All generated website files.")
-    setup_instructions: str = Field(..., description="How to preview or run the generated website.")
-
-
 class GeneratedWebsiteOutput(BaseModel):
-    generated_website: GeneratedWebsiteDetails
+    html_parts: list[str] = Field(
+        ...,
+        description=(
+            "Complete self-contained HTML document for this one page as an ordered list "
+            "of text chunks. Joined in order they must form one valid HTML document. "
+            "No file paths and no separate CSS or JS files."
+        ),
+    )
 
 
 website_generator_agent = create_agent(
-    model=main_model,
+    model=better_model,
     system_prompt=SYSTEM_PROMPT,
+    tools=[fake_image_generation_tool],
     response_format=GeneratedWebsiteOutput,
-    middleware=[ModelFallbackMiddleware(fallback_1, fallback_2)],
+    middleware=[ModelFallbackMiddleware(main_model, fallback_1, fallback_2), better_api_key_middleware],
 )
 
 
-class WebsiteGeneratorNodeInput(BaseModel):
-    brand_name: str = Field(..., min_length=1)
-    user_prompt: str = Field(..., min_length=1)
-    website_wireframe: dict[str, Any] = Field(...)
-    design_system: dict[str, Any] = Field(...)
-    website_content: dict[str, Any] = Field(...)
-    generated_website: dict[str, Any] = Field(default_factory=dict)
-    qa_report: dict[str, Any] = Field(default_factory=dict)
-    qa_attempts: int = Field(default=0)
+def ensure_page_slug(html: str, slug: str) -> str:
+    """Make sure the <body> tag carries the exact page slug for the frontend."""
+    body_match = re.search(r"<body\b[^>]*>", html, flags=re.IGNORECASE | re.DOTALL)
+    if not body_match:
+        return html
+    tag = body_match.group(0)
+    if re.search(r"data-page-slug\s*=", tag, flags=re.IGNORECASE):
+        new_tag = re.sub(
+            r"(data-page-slug\s*=\s*)[\"'][^\"']*[\"']",
+            rf'\1"{slug}"',
+            tag,
+            flags=re.IGNORECASE,
+        )
+    else:
+        new_tag = tag[:-1] + f' data-page-slug="{slug}">'
+    return html[: body_match.start()] + new_tag + html[body_match.end() :]
 
 
-async def website_generator_node(state: Any) -> dict[str, Any]:
-    writer = get_stream_writer()
-    data = WebsiteGeneratorNodeInput.model_validate(state)
-    attempt_num = data.qa_attempts + 1
-
-    writer({
-        "node": "website_generator_node",
-        "status": "started",
-        "message": f"Generating website code (Build attempt {attempt_num}/3)...",
-    })
-
+async def generate_page_html(
+    *,
+    brand_name: str,
+    user_prompt: str,
+    design_system: dict[str, Any],
+    shared_components: dict[str, Any] | None,
+    all_pages: list[dict[str, Any]],
+    page_name: str,
+    page_slug: str,
+    page_file_name: str,
+    page_wireframe: dict[str, Any],
+    page_content: dict[str, Any],
+    global_content: dict[str, Any],
+    existing_html: str = "",
+    qa_report: dict[str, Any] | None = None,
+) -> str:
+    """Generate the HTML for one page."""
     prompt = USER_PROMPT_TEMPLATE.format(
-        brand_name=data.brand_name,
-        user_prompt=data.user_prompt,
-        website_wireframe=json.dumps(data.website_wireframe),
-        design_system=json.dumps(data.design_system),
-        website_content=json.dumps(data.website_content),
-        existing_generated_website=json.dumps(data.generated_website),
-        qa_report=json.dumps(data.qa_report),
+        brand_name=brand_name,
+        user_prompt=user_prompt,
+        design_system=json.dumps(design_system),
+        shared_components=json.dumps(shared_components or {}),
+        all_pages=json.dumps(all_pages),
+        page_name=page_name,
+        page_slug=page_slug,
+        page_file_name=page_file_name,
+        page_wireframe=json.dumps(page_wireframe),
+        page_content=json.dumps(page_content),
+        global_content=json.dumps(global_content),
+        existing_html=existing_html or "",
+        qa_report=json.dumps(qa_report or {}),
     )
-
-    result = await website_generator_agent.ainvoke({"messages": [{"role": "user", "content": prompt}]})
+    result = await run_agent_call(
+        website_generator_agent,
+        {"messages": [{"role": "user", "content": prompt}]},
+        agent_name=f"website_generator_agent[{page_slug}]",
+    )
     structured: GeneratedWebsiteOutput = result["structured_response"]
-    output_dict = structured.model_dump()
-
-    writer({
-        "node": "website_generator_node",
-        "status": "completed",
-        "message": f"Website code generated (Attempt {attempt_num}/3).",
-        "data": output_dict,
-    })
-    return output_dict
+    html = "".join(structured.html_parts or [])
+    if not html.strip():
+        raise ValueError(f"website_generator_agent returned empty HTML for page '{page_slug}'")
+    return ensure_page_slug(html, page_slug)
 
 
 class WebsiteGeneratorToolInput(BaseModel):
     user_prompt: Optional[str] = Field(default=None, description="Specific code or layout adjustments requested.")
+
+
+@tool("send_website_to_user")
+async def send_website_to_user(runtime: ToolRuntime) -> Command:
+    """Send the saved website pages to the user. The system delivers the page data."""
+    website = runtime.state.get("generated_website") or {}
+    pages = website.get("pages") if isinstance(website, dict) else None
+    if not isinstance(pages, list):
+        pages = []
+    pages = [page for page in pages if isinstance(page, str) and page.strip()]
+    if not pages:
+        return Command(
+            update={
+                "messages": [
+                    ToolMessage(
+                        content="No generated website is saved in state. Generate the website first.",
+                        tool_call_id=runtime.tool_call_id,
+                    )
+                ]
+            }
+        )
+
+    writer = get_stream_writer()
+    writer(
+        {
+            "node": "website_delivery_node",
+            "status": "completed",
+            "message": f"Website sent to the user ({len(pages)} page(s)).",
+            "data": {"generated_website": website},
+        }
+    )
+    return Command(
+        update={
+            "messages": [
+                ToolMessage(
+                    content=json.dumps(
+                        {
+                            "status": "sent",
+                            "page_count": len(pages),
+                            "note": "The system sent the saved website pages to the user.",
+                        }
+                    ),
+                    tool_call_id=runtime.tool_call_id,
+                )
+            ]
+        }
+    )
 
 
 @tool("call_website_generator", args_schema=WebsiteGeneratorToolInput)
