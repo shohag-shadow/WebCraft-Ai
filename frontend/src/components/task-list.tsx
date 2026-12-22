@@ -1,0 +1,148 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useState } from "react";
+import type { TaskListItem } from "@/lib/types";
+
+function formatDate(value?: string | null): string {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleDateString("en-US", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+  });
+}
+
+function statusBadge(task: TaskListItem) {
+  if (task.has_website) {
+    return {
+      label: "Website ready",
+      className: "bg-emerald-50 text-emerald-700",
+    };
+  }
+  if (task.brand_guideline_approved) {
+    return {
+      label: "Building website",
+      className: "bg-indigo-50 text-indigo-700",
+    };
+  }
+  return {
+    label: "Brand guidelines",
+    className: "bg-violet-50 text-violet-700",
+  };
+}
+
+export function TaskList() {
+  const [tasks, setTasks] = useState<TaskListItem[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function load() {
+      try {
+        const res = await fetch("/api/workflow/tasks", { cache: "no-store" });
+        if (!res.ok) {
+          let message = `Request failed (${res.status})`;
+          try {
+            const data = (await res.json()) as { detail?: string };
+            if (data.detail) message = data.detail;
+          } catch {
+            // Keep default message.
+          }
+          if (!cancelled) setError(message);
+          return;
+        }
+        const data = (await res.json()) as TaskListItem[];
+        if (!cancelled) {
+          setTasks(Array.isArray(data) ? data : []);
+          setError(null);
+        }
+      } catch {
+        if (!cancelled) setError("Cannot reach the server.");
+      }
+    }
+
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  if (error) {
+    return (
+      <div className="rounded-2xl border border-rose-200 bg-rose-50 p-5 text-sm text-rose-700">
+        {error}
+      </div>
+    );
+  }
+
+  if (!tasks) {
+    return (
+      <div className="space-y-3" aria-hidden="true">
+        {Array.from({ length: 3 }).map((_, index) => (
+          <div
+            key={index}
+            className="h-16 animate-pulse rounded-2xl bg-white shadow-sm"
+          />
+        ))}
+      </div>
+    );
+  }
+
+  if (tasks.length === 0) {
+    return (
+      <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center shadow-sm">
+        <p className="text-sm font-medium text-slate-800">No tasks yet</p>
+        <p className="mt-1 text-sm text-slate-500">
+          Start a task to create brand guidelines and a website.
+        </p>
+        <Link
+          href="/tasks/new"
+          className="mt-4 inline-flex rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-indigo-500"
+        >
+          Create your first task
+        </Link>
+      </div>
+    );
+  }
+
+  return (
+    <ul className="space-y-3">
+      {tasks.map((task) => {
+        const badge = statusBadge(task);
+        const date = formatDate(task.created_at);
+        return (
+          <li key={task.task_id}>
+            <Link
+              href={`/tasks/${task.task_id}`}
+              className="flex items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white px-5 py-4 shadow-sm transition hover:border-indigo-200 hover:shadow-md"
+            >
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="truncate text-base font-semibold text-slate-900">
+                    {task.business_name || "Untitled task"}
+                  </h3>
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${badge.className}`}
+                  >
+                    <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                    {badge.label}
+                  </span>
+                </div>
+                <p className="mt-1 truncate text-xs text-slate-500">
+                  {[task.business_type, date].filter(Boolean).join(" · ")}
+                </p>
+              </div>
+              <span className="shrink-0 text-sm font-semibold text-indigo-600">
+                Open →
+              </span>
+            </Link>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
