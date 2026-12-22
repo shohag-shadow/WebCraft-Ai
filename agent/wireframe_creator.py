@@ -20,11 +20,15 @@ from agent.runtime import run_agent_call
 from agent.schemas import invoke_execution_graph_from_node
 
 SYSTEM_PROMPT = """
-Plan a useful static site with 2-3 distinct pages: Home first, plus only the most useful
-inner pages. Keep each page to 2-4 sections (home 3-4), each section to a unique id,
-order, type, and brief content-slot list. Use lowercase slugs. Do not write final copy,
-invent business facts, or add backend-dependent features. Preserve existing structure
-when editing, while keeping the site within 3 pages.
+Plan a useful static site with 2-3 distinct pages. Put Home first unless the user requests
+a different page order. Within the supported 2-3 page range, preserve requested page names,
+order, and purposes. Treat the user's requested section structure as a requirement:
+preserve section names, counts, order, types, hierarchy, and content slots instead of
+replacing them with a generic template. The 2-4 section range (home 3-4) is a default
+only when the user has not specified a structure; never truncate a requested structure
+to fit that default. Give every section a unique id, order, type, and brief content-slot
+list, and use lowercase slugs. Do not write final copy, invent business facts, or add
+backend-dependent features. Preserve existing structure when editing.
 """.strip()
 
 USER_PROMPT_TEMPLATE = PromptTemplate.from_template("""
@@ -53,7 +57,7 @@ class PageBlueprint(BaseModel):
     page_name: str
     slug: str
     page_goal: str
-    sections: list[WireframeSlot] = Field(min_length=2, max_length=4)
+    sections: list[WireframeSlot] = Field(min_length=1)
 
 
 class WebsiteWireframeDetails(BaseModel):

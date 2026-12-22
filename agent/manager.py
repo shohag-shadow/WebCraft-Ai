@@ -37,8 +37,10 @@ Workflow:
   QA reviewer for a fresh audit.
 
 Keep answers concise. Use tool results as the source of truth; do not invent business
-facts. Build polished HTML/CSS with useful hover/focus states, but no JavaScript,
-backend features, or unrequested functionality.
+facts. Preserve explicit user requirements throughout generation, especially requested
+page and section structures, order, and visual direction; do not simplify them into a
+generic template. Build polished, responsive HTML/CSS with useful hover/focus states, but
+no JavaScript, backend features, or unrequested functionality.
 """.strip()
 
 

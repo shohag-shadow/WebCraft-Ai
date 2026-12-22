@@ -70,6 +70,41 @@ class GenerationHelpersTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             WebsiteWireframeDetails.model_validate({"pages": [page] * 4})
 
+    def test_wireframe_preserves_user_requested_section_count_and_order(self):
+        sections = [
+            {
+                "section_id": f"section-{index}",
+                "order": index,
+                "section_type": "Content",
+                "content_slots_needed": ["headline"],
+            }
+            for index in range(6)
+        ]
+
+        wireframe = WebsiteWireframeDetails.model_validate(
+            {
+                "pages": [
+                    {
+                        "page_name": "Home",
+                        "slug": "home",
+                        "page_goal": "Present the requested structure",
+                        "sections": sections,
+                    },
+                    {
+                        "page_name": "Contact",
+                        "slug": "contact",
+                        "page_goal": "Help visitors get in touch",
+                        "sections": sections[:2],
+                    },
+                ]
+            }
+        )
+
+        self.assertEqual(
+            [section.section_id for section in wireframe.pages[0].sections],
+            [f"section-{index}" for index in range(6)],
+        )
+
     def test_page_repair_loop_stops_after_one_repair_cycle(self):
         self.assertEqual(
             route_after_page_qa(

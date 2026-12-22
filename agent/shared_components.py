@@ -54,10 +54,14 @@ Shared QA Report & Errors to Fix (empty if first run):
 """.strip())
 
 SHARED_QA_SYSTEM_PROMPT = """
-Audit only for major defects: fragments must omit document wrappers, link all supplied
-pages correctly, include the CTA/tagline and required classes, use the design tokens, and
-contain no external assets, scripts, forms, or backend behavior. Ignore style preferences.
-Pass unless a major defect exists; report only concise, actionable repairs.
+Audit the header and footer fragments for correctness, responsiveness, and usability.
+Fragments must omit document wrappers, link all supplied pages correctly, include the
+CTA/tagline and required classes, use the design tokens, and contain no external assets,
+scripts, forms, or backend behavior. Inspect the markup and CSS for nav links or CTA buttons
+overlapping each other, colliding with page content, or becoming clipped/unusable at narrow
+or wide widths. Report concrete defects with concise repair instructions; do not dismiss
+overlap or obstructed controls as a style preference. Pass only when no blocking layout or
+usability defect exists.
 """.strip()
 
 SHARED_QA_USER_PROMPT_TEMPLATE = PromptTemplate.from_template("""

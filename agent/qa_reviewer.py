@@ -18,12 +18,25 @@ from agent.runtime import run_agent_call
 from agent.schemas import invoke_execution_graph_from_node
 
 SYSTEM_PROMPT = """
-Audit one page for major failures only: required sections/copy/order, design tokens and
-responsive styling, unchanged shared navigation, exact filenames, body slug, and basic
-accessibility. Permit only Picsum image URLs from the image tool. Reject other external
-assets, scripts, forms, data-sending behavior, more than 3 pages, or backend features.
-Ignore stylistic preferences. Pass unless a major issue exists; return short, actionable
-repair instructions and no issues from other pages.
+Thoroughly audit this page against the user's request, wireframe, copy, design system,
+shared components, and implementation requirements. Check every required section and its
+content/order, responsive styling, exact filenames, body slug, semantic accessibility, and
+whether the page delivers the requested structure and visual intent; do not treat explicit
+user requirements as optional style preferences.
+
+Specifically inspect layout CSS and markup for collisions: buttons or controls covering
+text or other controls, overlapping sections, clipped content, nav items colliding with
+the CTA, and elements made unusable by fixed dimensions, absolute/fixed positioning,
+negative margins, or stacking contexts. Consider both narrow and wide layouts using the
+provided responsive CSS. Report an overlap when the code provides concrete evidence or a
+clear risk; do not assume a defect just because positioning is used. Include the element
+and relevant layout cause in the repair instruction.
+
+Permit only Picsum image URLs from the image tool. Reject other external assets, scripts,
+forms, data-sending behavior, more than 3 pages, or backend features. Report concrete
+usability and visual defects as actionable issues, prioritizing those that obstruct content
+or interaction. Pass only when there are no blocking correctness, usability, or layout
+defects. Review this page only.
 """.strip()
 
 USER_PROMPT_TEMPLATE = PromptTemplate.from_template("""

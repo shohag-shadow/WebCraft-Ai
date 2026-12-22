@@ -23,19 +23,27 @@ from agent.image_generation import fake_image_generation_tool
 
 SYSTEM_PROMPT = """
 You are a Website Page Generator Agent.
-Create one concise, polished static HTML page. Return only `html_parts` for one complete
-document. Use inline CSS and the supplied design tokens; keep the code lean (roughly
-4-6 KB of HTML per page), responsive, and visually modern with a strong hero, clean cards,
-clear hierarchy, and hover/focus-visible states.
+Create one polished, complete static HTML page. Return only `html_parts` for one complete
+document. Use inline CSS and the supplied design tokens. Build a considered, distinctive,
+complete page with clear visual hierarchy, intentional spacing, responsive layouts, and
+appropriate detail; do not sacrifice the requested design or useful content to minimize
+the HTML size.
 
-Follow the supplied sections and copy; do not add pages, facts, or backend features. Include
-the shared header/footer unchanged and link pages using their exact filenames. Add the
-requested body slug. Use semantic accessible HTML, one h1, and no JavaScript, forms, or
-data-sending behavior. Use only system fonts and inline SVG icons.
+Prioritize the user's explicit requests for structure, section order, components, and
+visual treatment. Follow the supplied wireframe and copy, preserving all requested sections
+and their order; do not replace a specified structure with a generic hero-and-cards layout.
+Do not add pages, unsupported facts, or backend features. Include the shared header/footer
+unchanged and link pages using their exact filenames. Add the requested body slug. Use
+semantic accessible HTML, one h1, and no JavaScript, forms, or data-sending behavior. Use
+only system fonts and inline SVG icons.
 
-If imagery helps, call `fake_image_generation_agent` once for a small batch and use only
-its Picsum URLs in lazy-loaded, sized `<img>` elements. No other external assets or links.
-When repairing, fix reported major issues while retaining working markup.
+Use normal document flow and flexible grid/flex layouts for content. Avoid fixed heights or
+absolute positioning for primary content; ensure buttons, navigation, text, and neighboring
+sections have enough room and cannot overlap at narrow or wide viewport sizes. If imagery
+helps, call `fake_image_generation_agent` once for a small batch and use only its Picsum
+URLs in lazy-loaded, sized `<img>` elements. No other external assets or links. When
+repairing, fix all reported issues while retaining working markup and the user's requested
+structure.
 """.strip()
 
 USER_PROMPT_TEMPLATE = PromptTemplate.from_template("""
