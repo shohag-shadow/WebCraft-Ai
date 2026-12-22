@@ -15,6 +15,7 @@ The application combines a FastAPI backend, Celery and Redis workflow queue, Pos
 - Website wireframe generation
 - Parallel planning and design for the execution phase
 - Page copy, shared header/footer, and multi-page HTML generation
+- Targeted website editing by stable wireframe section ID, with clarification when the target is ambiguous
 - Shared-layout and per-page QA passes with limited repair cycles
 - Celery job retries and a Redis-backed dead-letter record
 - Live workflow polling, event history, chat history, and task ownership checks
@@ -31,7 +32,7 @@ The application combines a FastAPI backend, Celery and Redis workflow queue, Pos
 5. Approval unlocks the execution subgraph:
    wireframe, design system, content, shared navigation/footer, page generation, and QA.
 6. WebCraft AI creates 2-3 static pages and saves the generated HTML in the task snapshot.
-7. Follow-up messages continue in the same LangGraph thread and can update or regenerate parts of the project.
+7. Follow-up messages continue in the same LangGraph thread. The website editor can make focused changes to existing page elements using the wireframe and design system; if the target is ambiguous, it asks the user for a section or element ID. Its editing subgraph runs dedicated QA on changed pages and allows one repair attempt before saving; it does not trigger the full generation QA workflow.
 
 Generated pages use self-contained HTML and inline CSS. Optional placeholder photographs come from deterministic Picsum URLs, so an internet connection is needed to display those images. No external JavaScript or stylesheets are loaded.
 
@@ -62,7 +63,7 @@ Generated pages use self-contained HTML and inline CSS. Optional placeholder pho
 agent/                 LangChain agents, tools, models, state, and generation pipeline
 api/                   FastAPI auth and workflow routers
 database/              SQLAlchemy models and PostgreSQL session setup
-graph/                 LangGraph analysis and execution subgraphs
+graph/                 LangGraph analysis, execution, and website-editing subgraphs
 services/              Celery application and worker task implementation
 tools/                 Additional research/tool helpers
 frontend/              Next.js application

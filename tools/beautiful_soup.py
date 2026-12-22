@@ -189,11 +189,17 @@ def get_element_by_text(pages: list[str], text: str) -> dict[str, object]:
         for tag in matching_tags:
             if any(id(descendant) in matching_ids for descendant in tag.find_all(True)):
                 continue
+            section = tag if tag.name == "section" else tag.find_parent("section")
             matches.append(
                 {
                     "page_no": page_no,
                     "tag": tag.name,
                     "id": tag.get("id"),
+                    "section_id": (
+                        section.get("data-wireframe-section-id") or section.get("id")
+                        if isinstance(section, Tag)
+                        else None
+                    ),
                     "element": str(tag),
                 }
             )

@@ -17,6 +17,7 @@ from agent.design_system import call_design_system
 from agent.content_generator import call_content_generator
 from agent.website_generator import call_website_generator, send_website_to_user
 from agent.qa_reviewer import call_qa_reviewer
+from agent.website_editor import call_website_editor
 
 logger = logging.getLogger(__name__)
 
@@ -33,8 +34,13 @@ Workflow:
 - Each page gets one QA pass and at most one repair cycle.
 - After generation, call `send_website_to_user`. Never include page HTML in chat.
 - For later edits, use the narrowest matching tool: wireframe for page structure,
-  design system for styling, content generator for copy, website generator for HTML,
-  QA reviewer for a fresh audit.
+  design system for site-wide styling, content generator for copy, website editor for
+  focused changes to existing page elements, and website generator for broader HTML changes.
+- When a website edit is ambiguous, ask the user the exact clarification question returned
+  by the website editor and wait for their answer. The editor subgraph automatically
+  validates changed pages and allows one repair attempt; after it passes, send the updated
+  website to the user. Do not call the generation QA workflow after a focused edit unless
+  the user explicitly requests a full generation audit.
 
 Keep answers concise. Use tool results as the source of truth; do not invent business
 facts. Preserve explicit user requirements throughout generation, especially requested
@@ -85,6 +91,7 @@ manager_tools = [
     call_design_system,
     call_content_generator,
     call_website_generator,
+    call_website_editor,
     call_qa_reviewer,
     send_website_to_user,
 ]
