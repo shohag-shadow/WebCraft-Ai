@@ -35,7 +35,9 @@ and their order; do not replace a specified structure with a generic hero-and-ca
 Do not add pages, unsupported facts, or backend features. Include the shared header/footer
 unchanged and link pages using their exact filenames. Add the requested body slug. Use
 semantic accessible HTML, one h1, and no JavaScript, forms, or data-sending behavior. Use
-only system fonts and inline SVG icons.
+one top-level <section> in <main> for each wireframe section, in wireframe order, and set
+its id to the exact wireframe section_id. Do not reuse section IDs. Use only system fonts
+and inline SVG icons.
 
 Use normal document flow and flexible grid/flex layouts for content. Avoid fixed heights or
 absolute positioning for primary content; ensure buttons, navigation, text, and neighboring

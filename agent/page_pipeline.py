@@ -13,6 +13,7 @@ from langgraph.graph import StateGraph, START, END
 
 from agent.qa_reviewer import review_page
 from agent.website_generator import generate_page_html
+from tools.beautiful_soup import ensure_wireframe_section_ids
 
 logger = logging.getLogger(__name__)
 # Per-page: one generation and one QA call normally; at most one repair cycle.
@@ -43,6 +44,7 @@ class PagePipelineState(TypedDict, total=False):
     page_qa_passed: bool
     page_generate_attempts: int
     page_qa_attempts: int
+    page_structure_report: dict[str, Any]
 
     # Result merged into the parent execution state
     page_results: list[dict[str, Any]]
@@ -55,9 +57,9 @@ class PagePipelineOutput(TypedDict):
 
 
 def route_page_start(state: PagePipelineState) -> str:
-    """Run QA first when an existing page HTML must be audited."""
+    """Run deterministic section-ID QA before reviewing generated or existing HTML."""
     if state.get("qa_first") and state.get("existing_html"):
-        return "page_qa_node"
+        return "page_structure_qa_node"
     return "page_generate_node"
 
 
@@ -134,6 +136,42 @@ async def page_generate_node(state: PagePipelineState) -> dict[str, Any]:
     return {"page_html": html, "page_generate_attempts": attempt}
 
 
+async def page_structure_qa_node(state: PagePipelineState) -> dict[str, Any]:
+    """Assign wireframe IDs and report section structure mismatches deterministically."""
+    writer = get_stream_writer()
+    page_slug = state.get("page_slug", "")
+    page_name = state.get("page_name", "")
+    html = state.get("page_html") or state.get("existing_html", "")
+    writer(
+        {
+            "node": "section_id_qa_node",
+            "status": "started",
+            "message": f"Checking wireframe section IDs for page '{page_name}'...",
+            "page": page_slug,
+        }
+    )
+    updated_html, report = ensure_wireframe_section_ids(
+        html,
+        state.get("page_wireframe", {}),
+    )
+    writer(
+        {
+            "node": "section_id_qa_node",
+            "status": "completed",
+            "message": (
+                f"Section ID QA {'PASSED' if report['passed'] else 'FAILED'} "
+                f"for page '{page_name}'."
+            ),
+            "page": page_slug,
+            "data": {"section_id_report": report},
+        }
+    )
+    return {
+        "page_html": updated_html,
+        "page_structure_report": report,
+    }
+
+
 async def page_qa_node(state: PagePipelineState) -> dict[str, Any]:
     """Run QA on this one page and record the attempt count."""
     writer = get_stream_writer()
@@ -178,7 +216,27 @@ async def page_qa_node(state: PagePipelineState) -> dict[str, Any]:
         )
         raise
 
-    passed = bool(report.get("passed"))
+    structure_report = state.get("page_structure_report") or {}
+    structure_errors = structure_report.get("errors") or []
+    if structure_errors:
+        report["errors"] = [
+            *report.get("errors", []),
+            *[
+                {
+                    "severity": "major",
+                    "location": "wireframe section structure",
+                    "description": error,
+                    "fix_instruction": (
+                        "Render exactly one top-level <section> inside <main> for each "
+                        "wireframe section, in wireframe order, and preserve each section_id."
+                    ),
+                }
+                for error in structure_errors
+            ],
+        ]
+    report["section_id_qa"] = structure_report
+    passed = bool(report.get("passed")) and bool(structure_report.get("passed", True))
+    report["passed"] = passed
     writer(
         {
             "node": "qa_reviewer_node",
@@ -250,6 +308,7 @@ def build_page_pipeline_graph(checkpointer=None):
     )
 
     builder.add_node("page_generate_node", page_generate_node)
+    builder.add_node("page_structure_qa_node", page_structure_qa_node)
     builder.add_node("page_qa_node", page_qa_node)
     builder.add_node("page_result_node", page_result_node)
 
@@ -258,10 +317,11 @@ def build_page_pipeline_graph(checkpointer=None):
         route_page_start,
         {
             "page_generate_node": "page_generate_node",
-            "page_qa_node": "page_qa_node",
+            "page_structure_qa_node": "page_structure_qa_node",
         },
     )
-    builder.add_edge("page_generate_node", "page_qa_node")
+    builder.add_edge("page_generate_node", "page_structure_qa_node")
+    builder.add_edge("page_structure_qa_node", "page_qa_node")
     builder.add_conditional_edges(
         "page_qa_node",
         route_after_page_qa,
