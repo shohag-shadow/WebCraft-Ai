@@ -16,6 +16,7 @@ The application combines a FastAPI backend, Celery and Redis workflow queue, Pos
 - Parallel planning and design for the execution phase
 - Page copy, shared header/footer, and multi-page HTML generation
 - Targeted website editing by stable wireframe section ID, with clarification when the target is ambiguous
+- Preview element picking, page-scoped edits, focused QA, and undo for the latest saved change
 - Shared-layout and per-page QA passes with limited repair cycles
 - Celery job retries and a Redis-backed dead-letter record
 - Live workflow polling, event history, chat history, and task ownership checks
@@ -32,7 +33,8 @@ The application combines a FastAPI backend, Celery and Redis workflow queue, Pos
 5. Approval unlocks the execution subgraph:
    wireframe, design system, content, shared navigation/footer, page generation, and QA.
 6. WebCraft AI creates 2-3 static pages and saves the generated HTML in the task snapshot.
-7. Follow-up messages continue in the same LangGraph thread. The website editor can inspect elements and their parent elements, then make focused changes using the wireframe and design system. In the preview, users can pick an identified element, attach it to a chat request, or use the pick button offered when the editor needs a target. Page slugs disambiguate elements across pages. Editor-specific QA runs on changed pages with one repair attempt before saving; focused edits do not trigger the full generation QA workflow.
+7. Follow-up messages continue in the same LangGraph thread. The website editor can inspect elements and their parent elements, then make focused changes using the wireframe and design system. Users can pick an identified element in the preview and attach it to a chat request, or use the pick button when the editor needs clarification. Page slugs disambiguate elements across pages. Focused edits apply only to the selected page; editing a header or footer copy does not automatically update copies on other pages. Focused QA reviews changed elements and local layout context, with one repair attempt before saving. A failed edit leaves the saved website unchanged and does not run the full site-generation QA workflow.
+8. The user can undo the most recent saved website edit or full regeneration.
 
 Generated pages use self-contained HTML and inline CSS. Optional placeholder photographs come from deterministic Picsum URLs, so an internet connection is needed to display those images. No external JavaScript or stylesheets are loaded.
 
@@ -67,7 +69,7 @@ graph/                 LangGraph analysis, execution, and website-editing subgra
 services/              Celery application and worker task implementation
 tools/                 Additional research/tool helpers
 frontend/              Next.js application
-tests/                 Generation pipeline unit and routing tests
+tests/                 Backend unit and workflow regression tests
 main.py                FastAPI application entry point
 settings.py            Environment-backed application and model settings
 docker-compose.yml     PostgreSQL and Redis development services
@@ -77,10 +79,11 @@ requirements.txt      Python dependencies
 ## Prerequisites
 
 - Python 3.11 or newer
-- Node.js 20 or newer
+- Node.js 20.9 or newer (required by Next.js 16)
 - npm
 - Docker and Docker Compose, or local PostgreSQL 17 and Redis 7 installations
-- API access for at least one compatible OpenAI-format or supported LangChain model provider
+- API access and quota for the configured chat models. The supplied dependencies support
+  OpenAI-compatible providers; other LangChain providers may require an extra package.
 
 ## Quick start
 
@@ -124,70 +127,22 @@ PostgreSQL credentials for this Compose setup are `app` / `app`, and the databas
 
 ### 4. Configure the backend
 
-Create a `.env` file in the repository root:
+If you do not already have a root `.env`, copy the template:
 
-```dotenv
-# PostgreSQL
-DATABASE_URL=postgresql+psycopg://app:app@localhost:5432/webcraft
-
-# Authentication
-ALGORITHM=HS256
-SECRET_KEY=replace-with-a-long-random-secret
-ACCESS_TOKEN_EXPIRE_MINUTES=30
-REFRESH_TOKEN_EXPIRE_DAYS=30
-
-# Primary model
-MODEL_NAME=your-primary-model
-MODEL_PROVIDER=openai
-BASE_URL=https://your-openai-compatible-provider.example/v1
-API_KEY=your-primary-api-key
-TEMPERATURE=0.0
-REASONING_EFFORT=medium
-MAX_RETRIES=1
-
-# First fallback model
-FALLBACK_1_MODEL_NAME=your-fallback-model
-FALLBACK_1_MODEL_PROVIDER=openai
-FALLBACK_1_BASE_URL=https://your-openai-compatible-provider.example/v1
-FALLBACK_1_API_KEY=your-fallback-api-key
-FALLBACK_1_TEMPERATURE=0.0
-FALLBACK_1_REASONING_EFFORT=low
-FALLBACK_1_MAX_RETRIES=1
-
-# Second fallback model
-FALLBACK_2_MODEL_NAME=your-second-fallback-model
-FALLBACK_2_MODEL_PROVIDER=openai
-FALLBACK_2_BASE_URL=https://your-openai-compatible-provider.example/v1
-FALLBACK_2_API_KEY=your-second-fallback-api-key
-FALLBACK_2_TEMPERATURE=0.0
-FALLBACK_2_REASONING_EFFORT=low
-FALLBACK_2_MAX_RETRIES=1
-
-# Better model used for wireframes, code generation, and QA
-BETTER_MODEL_NAME=your-capable-model
-BETTER_MODEL_PROVIDER=openai
-BETTER_MODEL_BASE_URL=https://your-openai-compatible-provider.example/v1
-BETTER_MODEL_API_KEY=your-better-model-api-key
-BETTER_MODEL_TEMPERATURE=0.0
-BETTER_MODEL_REASONING_EFFORT=medium
-BETTER_MODEL_MAX_RETRIES=1
-
-# Celery and workflow storage
-CELERY_BROKER_URL=redis://localhost:6379/0
-CELERY_RESULT_BACKEND=redis://localhost:6379/1
-WORKFLOW_REDIS_URL=redis://localhost:6379/1
-CELERY_MAX_RETRIES=3
-CELERY_DEAD_LETTER_QUEUE=workflow_dlq
-
-# Agent and model timeouts
-AGENT_TIMEOUT_SECONDS=600
-MODEL_TIMEOUT_SECONDS=90
-
-# Optional: comma-separated keys for round-robin model requests
-# API_KEYS_LIST=key-1,key-2,key-3
+```bash
+cp .env.example .env
 ```
 
-Replace every placeholder and use provider-specific model names and API endpoints. Never commit real API keys or the final `SECRET_KEY`.
+Edit `.env` and replace the example model names, provider IDs, API keys, and optional
+base URLs with values for your model provider. Configure a primary model, fallback
+models, and `BETTER_MODEL_*` (used for wireframes, website generation, and QA).
+The configured models must be available to your account and have sufficient request
+quota. The sample values are placeholders, not working credentials.
+
+The local Compose database defaults match the template:
+`postgresql+psycopg://app:app@localhost:5432/webcraft`. Set a long, random `SECRET_KEY`
+before exposing the app outside local development. `.env` is ignored by Git; do not
+commit credentials.
 
 Environment variable reference:
 
@@ -198,19 +153,24 @@ Environment variable reference:
 | `SECRET_KEY` | JWT signing and verification secret |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | Access-token lifetime |
 | `REFRESH_TOKEN_EXPIRE_DAYS` | Refresh-token lifetime |
-| `MODEL_*` | Primary manager model configuration |
-| `FALLBACK_1_*` / `FALLBACK_2_*` | Manager fallback model configuration |
-| `BETTER_MODEL_*` | Model used by the wireframe, design/code, and QA stages |
-| `BASE_URL` and fallback/better base URLs | OpenAI-compatible provider endpoint |
+| `MODEL_*` | Primary manager model and provider configuration |
+| `FALLBACK_1_*` / `FALLBACK_2_*` | Fallback model and provider configuration |
+| `BETTER_MODEL_*` | Model used by wireframe, website generation, editing, and QA stages |
+| `BASE_URL` and fallback/better base URLs | Optional provider endpoint override |
 | `API_KEYS_LIST` | Optional API-key rotation list |
 | `CELERY_BROKER_URL` | Redis queue broker |
 | `CELERY_RESULT_BACKEND` | Redis Celery result backend |
 | `WORKFLOW_REDIS_URL` | Redis-backed workflow events and snapshots |
 | `CELERY_MAX_RETRIES` | Maximum Celery task retries |
+| `CELERY_DEAD_LETTER_QUEUE` | Queue name used for exhausted tasks |
 | `AGENT_TIMEOUT_SECONDS` | Long-running workflow timeout |
 | `MODEL_TIMEOUT_SECONDS` | Per-model request timeout |
 
 Keep `REFRESH_TOKEN_EXPIRE_DAYS` and the frontend `REFRESH_TOKEN_MAX_AGE` in sync. For example, 30 days is `2592000` seconds.
+
+Optional logging settings are `LOG_LEVEL`, `LOG_JSON`, and `SQL_ECHO`. Model-specific
+timeouts can be set with `FALLBACK_1_TIMEOUT_SECONDS`, `FALLBACK_2_TIMEOUT_SECONDS`,
+and `BETTER_MODEL_TIMEOUT_SECONDS`.
 
 ### 5. Start the Celery worker
 
@@ -231,13 +191,14 @@ source .venv/bin/activate
 uvicorn main:app --reload
 ```
 
-FastAPI is available at:
+FastAPI's local API base URL and documentation are:
 
-- API root: `http://localhost:8000`
+- API base URL: `http://localhost:8000`
 - Interactive Swagger documentation: `http://localhost:8000/docs`
 - OpenAPI schema: `http://localhost:8000/openapi.json`
 
-The API creates database tables and initializes the LangGraph Postgres checkpointer when the worker first processes a workflow.
+API startup creates the application tables. The Celery worker initializes the
+LangGraph PostgreSQL checkpointer when it first processes a workflow.
 
 ### 7. Configure and start the frontend
 
@@ -249,11 +210,14 @@ ACCESS_TOKEN_MAX_AGE=1800
 REFRESH_TOKEN_MAX_AGE=2592000
 ```
 
+`API_URL` is the URL the Next.js server uses to call FastAPI. Keep the token cookie
+lifetimes aligned with the backend access and refresh token lifetimes above.
+
 Then install dependencies and run Next.js:
 
 ```bash
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
 
@@ -261,18 +225,18 @@ Open `http://localhost:3000`.
 
 ## Running the tests
 
-The included suite exercises image URL stability, page slug uniqueness, wireframe limits, page repair routing, and execution-graph behavior.
-
 From the repository root:
 
 ```bash
-python -m unittest tests.test_generation_pipeline
+.venv/bin/python -m unittest discover -s tests
 ```
 
-You can also run:
+The Python suite covers workflow routing, editing and undo, polling, page generation,
+and related helpers. Frontend checks:
 
 ```bash
-python -m unittest discover -s tests -p "test_*.py"
+npm --prefix frontend run lint
+npm --prefix frontend run build
 ```
 
 ## Main API endpoints
@@ -300,7 +264,7 @@ The FastAPI login route accepts form fields (`username` and `password`). `userna
 
 - PostgreSQL stores application users and LangGraph checkpoint state.
 - Redis stores workflow ownership, task metadata, replayable job inputs, cancellation markers, chat messages, event history, snapshots, and Celery results.
-- Task snapshots and events expire after 7 days.
+- Task ownership, metadata, events, snapshots, and chat messages expire after 7 days.
 - Workflow tasks are owned by the creating user and cannot be polled or continued by another account.
 - A follow-up or approval cannot be dispatched while the previous Celery job is still running.
 - Generated HTML is stored as task state and is delivered through the task snapshot rather than being included in agent chat responses.
