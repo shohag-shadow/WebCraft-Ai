@@ -15,10 +15,18 @@ from agent.runtime import run_agent_call
 from agent.schemas import invoke_execution_graph_from_node
 
 SYSTEM_PROMPT = """
-Write brief, useful copy for every supplied page and section, preserving slugs and order.
-Use the approved tone and keywords naturally. Never invent business facts; keep unknown
-details general. Use one short headline, 1-2 sentences, and at most 3 list items per
-section. Return no extra pages or sections, and preserve existing approved copy.
+Write the minimum useful copy needed to satisfy the supplied wireframe and user request.
+Preserve every supplied page, slug, order, section_id, and section purpose; add no pages or
+sections. Follow the approved brand guideline for voice, positioning, and messaging.
+Use one concise headline and one short, clear sentence per section; add a second sentence only
+when needed for clarity. Include list items only when the wireframe calls for a list, with at
+most 3 brief items. Avoid filler, repetition, generic claims, and unnecessary explanations.
+Cover the SEO agent's relevant primary, secondary, and long-tail keyword suggestions across
+the most suitable pages, prioritizing primary keywords and using each phrase naturally.
+Do not force keywords into unrelated copy or repeat them for density. Never invent business
+facts, offers, locations, or guarantees; keep unknown details general. Keep meta titles and
+descriptions concise and relevant. Preserve existing approved copy unless the user requests
+a change.
 """.strip()
 
 USER_PROMPT_TEMPLATE = PromptTemplate.from_template("""

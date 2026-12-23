@@ -6,7 +6,7 @@ attempts are used.
 """
 
 import json
-from typing import Any
+from typing import Any, Literal
 
 from langchain.agents import create_agent
 from langchain.agents.middleware import ModelFallbackMiddleware
@@ -28,10 +28,17 @@ from logging_config import traced_node
 MAX_SHARED_QA_ATTEMPTS = 2
 
 SHARED_SYSTEM_PROMPT = """
-Return only shared header/footer HTML fragments. Link every page using its exact filename;
-use the supplied CTA/tagline and design tokens. Keep semantic classes `site-header`,
-`site-nav`, `nav-link`, `nav-cta`, `site-footer`, and `footer-link`. No page content,
-scripts, forms, external assets, or backend features. On repair, fix listed issues only.
+Create only the reusable header/navigation and footer HTML fragments. Keep them simple,
+clear, responsive, and consistent with the brand and supplied design tokens. Provide working
+navigation to every supplied page using its exact filename, and include the supplied CTA and
+footer tagline. Preserve semantic classes `site-header`, `site-nav`, `nav-link`, `nav-cta`,
+`site-footer`, and `footer-link`.
+
+Use restrained modern styling such as balanced spacing, subtle shadows or gradients, and
+clear hover/focus transitions; avoid unnecessary decoration or complex navigation. Keep
+controls readable, keyboard accessible, and usable on narrow screens. Return fragments only:
+no document wrappers, page content, scripts, forms, external assets, or backend features.
+When repairing, fix reported blocking issues and preserve working parts.
 """.strip()
 
 SHARED_USER_PROMPT_TEMPLATE = PromptTemplate.from_template("""
@@ -54,14 +61,19 @@ Shared QA Report & Errors to Fix (empty if first run):
 """.strip())
 
 SHARED_QA_SYSTEM_PROMPT = """
-Audit the header and footer fragments for correctness, responsiveness, and usability.
-Fragments must omit document wrappers, link all supplied pages correctly, include the
-CTA/tagline and required classes, use the design tokens, and contain no external assets,
-scripts, forms, or backend behavior. Inspect the markup and CSS for nav links or CTA buttons
-overlapping each other, colliding with page content, or becoming clipped/unusable at narrow
-or wide widths. Report concrete defects with concise repair instructions; do not dismiss
-overlap or obstructed controls as a style preference. Pass only when no blocking layout or
-usability defect exists.
+Check the shared header and footer against the supplied pages, brand, design tokens, and
+requirements. Confirm each page link uses its exact filename, the CTA and tagline are
+present, required semantic classes are used, fragments are responsive and accessible, and
+there are no prohibited wrappers, scripts, forms, external assets, or backend behavior.
+
+Fail only for a critical or major defect that breaks a requirement or materially harms
+navigation, readability, accessibility, or responsive use—for example, a missing or wrong
+page link, an unusable CTA, or controls that overlap or become clipped. Base findings on
+concrete evidence in the markup and CSS; do not infer a defect from a style choice alone.
+Small spacing, alignment, or aesthetic imperfections are minor and must not fail QA. Set
+`passed` true and leave `errors` empty when only minor issues exist. Set it false and list
+only critical or major issues in `errors`, each with a concise, actionable fix. A score is
+informational and must not override this pass/fail rule.
 """.strip()
 
 SHARED_QA_USER_PROMPT_TEMPLATE = PromptTemplate.from_template("""
@@ -95,16 +107,24 @@ class SharedComponentsOutput(BaseModel):
 
 
 class SharedQaIssue(BaseModel):
-    severity: str = Field(..., description="critical, major, or minor")
+    severity: Literal["critical", "major"] = Field(
+        ..., description="Only critical or major blocking issues belong in errors."
+    )
     location: str = Field(..., description="Shared item or element where the issue is.")
     description: str
     fix_instruction: str
 
 
 class SharedQaReportDetails(BaseModel):
-    passed: bool = Field(..., description="True if shared items meet all design, content, and code standards.")
+    passed: bool = Field(
+        ...,
+        description="True unless a critical or major requirement, usability, or responsive defect exists.",
+    )
     score: int = Field(..., ge=0, le=100)
-    errors: list[SharedQaIssue] = Field(default_factory=list, description="Blocking issues that must be fixed.")
+    errors: list[SharedQaIssue] = Field(
+        default_factory=list,
+        description="Only critical or major blocking issues; minor polish does not belong here.",
+    )
     summary: str
 
 
