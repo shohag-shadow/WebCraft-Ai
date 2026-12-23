@@ -1,0 +1,11 @@
+.git
+.venv
+__pycache__
+**/__pycache__
+*.py[cod]
+.env
+.env.*
+frontend
+tests
+README.md
+deploy_instruction.md

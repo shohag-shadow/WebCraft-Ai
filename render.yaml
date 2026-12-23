@@ -1,0 +1,58 @@
+services:
+  - type: web
+    name: webcraft-api-worker
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: CELERY_BROKER_URL
+        sync: false
+      - key: CELERY_RESULT_BACKEND
+        sync: false
+      - key: WORKFLOW_REDIS_URL
+        sync: false
+      - key: SECRET_KEY
+        generateValue: true
+      - key: ALGORITHM
+        value: HS256
+      - key: ACCESS_TOKEN_EXPIRE_MINUTES
+        value: "30"
+      - key: REFRESH_TOKEN_EXPIRE_DAYS
+        value: "30"
+      - key: MODEL_PROVIDER
+        value: openai
+      - key: MODEL_NAME
+        sync: false
+      - key: API_KEY
+        sync: false
+      - key: FALLBACK_1_MODEL_PROVIDER
+        value: openai
+      - key: FALLBACK_1_MODEL_NAME
+        sync: false
+      - key: FALLBACK_1_API_KEY
+        sync: false
+      - key: FALLBACK_2_MODEL_PROVIDER
+        value: openai
+      - key: FALLBACK_2_MODEL_NAME
+        sync: false
+      - key: FALLBACK_2_API_KEY
+        sync: false
+      - key: BETTER_MODEL_PROVIDER
+        value: openai
+      - key: BETTER_MODEL_NAME
+        sync: false
+      - key: BETTER_MODEL_API_KEY
+        sync: false
+      - key: CELERY_MAX_RETRIES
+        value: "3"
+      - key: CELERY_DEAD_LETTER_QUEUE
+        value: workflow_dlq
+      - key: AGENT_TIMEOUT_SECONDS
+        value: "600"
+      - key: MODEL_TIMEOUT_SECONDS
+        value: "90"
