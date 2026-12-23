@@ -30,6 +30,8 @@ services:
         sync: false
       - key: API_KEY
         sync: false
+      - key: API_KEYS_LIST
+        sync: false
       - key: FALLBACK_1_MODEL_PROVIDER
         value: openai
       - key: FALLBACK_1_MODEL_NAME
