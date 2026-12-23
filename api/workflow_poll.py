@@ -444,8 +444,7 @@ async def build_poll_response(
     if snapshot:
         brand_guideline = snapshot.get("brand_guideline") or None
         approval_questions = snapshot.get("approval_questions") or []
-        if state_name in {"awaiting_approval", "completed", "running"}:
-            result = snapshot
+        result = snapshot
     if state_name == "awaiting_approval" or state_name == "completed":
         if not snapshot and isinstance(task_info, dict):
             result = task_info

@@ -195,6 +195,7 @@ export function TaskWorkflow({ taskId }: { taskId: string }) {
     poll.state === "queued" ||
     poll.state === "running" ||
     poll.state === "retrying";
+  const isUpdatingExistingWebsite = Boolean(generatedWebsite) && siteIsUpdating;
   const researchSteps = poll.steps.filter((step) => step.phase !== "site_generation");
 
   return (
@@ -228,23 +229,38 @@ export function TaskWorkflow({ taskId }: { taskId: string }) {
         </div>
 
         <div className="mt-5">
-          <div className="flex items-center justify-between gap-3 text-sm">
-            <span className="font-medium text-slate-800">
-              {poll.phase_label}
-            </span>
-            <span className="font-semibold text-indigo-600">
-              {poll.progress}%
-            </span>
-          </div>
-          <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-100">
+          {isUpdatingExistingWebsite ? (
             <div
-              className={`h-full rounded-full transition-all duration-500 ${
-                poll.state === "failed" ? "bg-rose-500" : "bg-indigo-600"
-              }`}
-              style={{ width: `${Math.max(4, poll.progress)}%` }}
-            />
-          </div>
-          <p className="mt-2 text-sm text-slate-600">{poll.message}</p>
+              className="flex items-center gap-2 text-sm text-indigo-700"
+              role="status"
+              aria-live="polite"
+            >
+              <span className="h-4 w-4 rounded-full border-2 border-indigo-500 border-t-transparent animate-spin" />
+              <span>
+                Working on your request. Your existing website preview remains available.
+              </span>
+            </div>
+          ) : (
+            <>
+              <div className="flex items-center justify-between gap-3 text-sm">
+                <span className="font-medium text-slate-800">
+                  {poll.phase_label}
+                </span>
+                <span className="font-semibold text-indigo-600">
+                  {poll.progress}%
+                </span>
+              </div>
+              <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                <div
+                  className={`h-full rounded-full transition-all duration-500 ${
+                    poll.state === "failed" ? "bg-rose-500" : "bg-indigo-600"
+                  }`}
+                  style={{ width: `${Math.max(4, poll.progress)}%` }}
+                />
+              </div>
+              <p className="mt-2 text-sm text-slate-600">{poll.message}</p>
+            </>
+          )}
           {poll.state === "retrying" && (
             <p className="mt-1 text-xs font-medium text-amber-700">
               Retry {poll.retry_count} of {poll.max_retries}
@@ -324,7 +340,8 @@ export function TaskWorkflow({ taskId }: { taskId: string }) {
       {/* Progress while analysis or site generation runs */}
       {poll.state !== "awaiting_approval" &&
         poll.state !== "completed" &&
-        poll.state !== "failed" && (
+        poll.state !== "failed" &&
+        !isUpdatingExistingWebsite && (
           <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
             <div className="flex items-center justify-between gap-3">
               <h2 className="text-lg font-semibold tracking-tight text-slate-900">
