@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import ssl
 import time
 import traceback
 from typing import Any
@@ -28,6 +29,8 @@ celery_app = Celery(
 )
 
 celery_app.conf.update(
+    broker_use_ssl={"ssl_cert_reqs": ssl.CERT_REQUIRED},
+    redis_backend_use_ssl={"ssl_cert_reqs": ssl.CERT_REQUIRED},
     task_serializer="json",
     result_serializer="json",
     accept_content=["json"],

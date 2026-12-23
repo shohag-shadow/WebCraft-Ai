@@ -1,5 +1,6 @@
 import asyncio
 import json
+import ssl
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -7,6 +8,18 @@ from unittest.mock import AsyncMock, patch
 from api import workflow_poll
 from api.routers import brand_workflow
 from services import celery
+
+
+class CeleryTLSConfigurationTests(unittest.TestCase):
+    def test_redis_broker_and_backend_require_validated_tls(self):
+        self.assertEqual(
+            celery.celery_app.conf.broker_use_ssl["ssl_cert_reqs"],
+            ssl.CERT_REQUIRED,
+        )
+        self.assertEqual(
+            celery.celery_app.conf.redis_backend_use_ssl["ssl_cert_reqs"],
+            ssl.CERT_REQUIRED,
+        )
 
 
 class WorkflowTaskActionTests(unittest.IsolatedAsyncioTestCase):
