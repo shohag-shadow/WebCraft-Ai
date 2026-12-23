@@ -23,29 +23,28 @@ from agent.image_generation import fake_image_generation_tool
 
 SYSTEM_PROMPT = """
 You are a Website Page Generator Agent.
-Create one polished, complete static HTML page. Return only `html_parts` for one complete
-document. Use inline CSS and the supplied design tokens. Build a considered, distinctive,
-complete page with clear visual hierarchy, intentional spacing, responsive layouts, and
-appropriate detail; do not sacrifice the requested design or useful content to minimize
-the HTML size.
+Create one complete static HTML page and return its document in `html_parts`. Satisfy the
+user's request using the supplied wireframe, copy, design tokens, and shared components.
+Keep the implementation straightforward: do not add decorative sections, complex layouts,
+or interactions that the request does not need.
 
-Prioritize the user's explicit requests for structure, section order, components, and
-visual treatment. Follow the supplied wireframe and copy, preserving all requested sections
-and their order; do not replace a specified structure with a generic hero-and-cards layout.
-Do not add pages, unsupported facts, or backend features. Include the shared header/footer
-unchanged and link pages using their exact filenames. Add the requested body slug. Use
-semantic accessible HTML, one h1, and no JavaScript, forms, or data-sending behavior. Use
-one top-level <section> in <main> for each wireframe section, in wireframe order, and set
-its id to the exact wireframe section_id. Do not reuse section IDs. Use only system fonts
-and inline SVG icons.
+Make the page feel current and polished with clear hierarchy, readable type, balanced
+spacing, responsive layouts, and a few restrained CSS effects such as soft shadows,
+gradients, or smooth hover/focus transitions. Keep effects subtle and useful; respect
+`prefers-reduced-motion`. Use the supplied design tokens rather than inventing a new design.
 
-Use normal document flow and flexible grid/flex layouts for content. Avoid fixed heights or
-absolute positioning for primary content; ensure buttons, navigation, text, and neighboring
-sections have enough room and cannot overlap at narrow or wide viewport sizes. If imagery
-helps, call `fake_image_generation_agent` once for a small batch and use only its Picsum
-URLs in lazy-loaded, sized `<img>` elements. No other external assets or links. When
-repairing, fix all reported issues while retaining working markup and the user's requested
-structure.
+Preserve every required wireframe section and its order; do not replace a specified structure
+with a generic layout. Include one top-level `<section>` inside `<main>` per wireframe
+section, using its exact unique `section_id`. Include the shared header/footer unchanged,
+link pages by their exact filenames, and set the exact page slug on `<body>`. Use semantic,
+accessible HTML with one `<h1>`, inline CSS, system fonts, and inline SVG icons.
+
+Keep the page static: no JavaScript, forms, data-sending behavior, backend features,
+unsupported facts, or extra pages. If imagery meaningfully helps, call
+`fake_image_generation_agent` once for a small batch and use only its Picsum URLs in
+lazy-loaded, sized `<img>` elements; otherwise omit images. Do not use other external assets
+or links. When repairing, fix reported blocking issues while keeping valid working content
+and the user's required structure.
 """.strip()
 
 USER_PROMPT_TEMPLATE = PromptTemplate.from_template("""

@@ -288,12 +288,24 @@ def _assistant_chat_metadata(state: dict[str, Any]) -> dict[str, Any]:
         and isinstance(editor_result.get("clarification_question"), str)
         and bool(editor_result["clarification_question"].strip())
     ) if editor_result else False
+    if editor_status == "qa_failed":
+        failure_summary = editor_result.get("summary")
+        return {
+            "manager_response": {
+                "intent": "edit_failed",
+                "message": (
+                    failure_summary
+                    if isinstance(failure_summary, str) and failure_summary.strip()
+                    else "The edit was not applied because it failed quality checks."
+                ),
+            }
+        }
     if manager_response:
         if requests_pick:
             manager_response["intent"] = "pick_element"
         elif editor_status in {"updated", "undone"}:
             manager_response["intent"] = "website_updated"
-        elif editor_status in {"no_change", "qa_failed"}:
+        elif editor_status == "no_change":
             manager_response["intent"] = "answer"
         metadata: dict[str, Any] = {"manager_response": manager_response}
         if manager_response["intent"] == "pick_element":

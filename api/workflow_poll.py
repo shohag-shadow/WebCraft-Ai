@@ -107,7 +107,7 @@ class TaskBusiness(BaseModel):
 
 
 class StructuredManagerResponse(BaseModel):
-    intent: Literal["answer", "website_updated", "pick_element"]
+    intent: Literal["answer", "website_updated", "pick_element", "edit_failed"]
     message: str
 
 

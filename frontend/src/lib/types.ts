@@ -87,7 +87,7 @@ export type ChatMessage = {
   created_at?: number | null;
   action?: "pick_element" | null;
   manager_response?: {
-    intent: "answer" | "website_updated" | "pick_element";
+    intent: "answer" | "website_updated" | "pick_element" | "edit_failed";
     message: string;
   } | null;
   selected_element_id?: string | null;

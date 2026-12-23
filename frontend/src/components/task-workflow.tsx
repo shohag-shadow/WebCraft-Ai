@@ -172,7 +172,6 @@ export function TaskWorkflow({ taskId }: { taskId: string }) {
     );
   }
 
-  const badge = STATE_BADGE[poll.state] ?? STATE_BADGE.queued;
   const isSitePhase =
     poll.phase === "site_generation" &&
     (poll.state === "running" ||
@@ -200,6 +199,26 @@ export function TaskWorkflow({ taskId }: { taskId: string }) {
     poll.state === "queued" ||
     poll.state === "running" ||
     poll.state === "retrying";
+  const latestChatMessage = poll.chat_messages[poll.chat_messages.length - 1];
+  const completedEditFailure =
+    latestChatMessage?.role === "assistant" &&
+    poll.state === "completed" &&
+    latestChatMessage.manager_response?.intent === "edit_failed"
+      ? latestChatMessage.manager_response.message
+      : undefined;
+  const failedFollowUpWithWebsite =
+    poll.state === "failed" &&
+    Boolean(generatedWebsite) &&
+    latestChatMessage?.role === "user";
+  const editFailureMessage = completedEditFailure
+    ? completedEditFailure
+    : failedFollowUpWithWebsite
+      ? poll.error || poll.message
+      : null;
+  const editFailed = Boolean(editFailureMessage);
+  const badge = editFailed
+    ? { label: "Edit not applied", className: "bg-rose-50 text-rose-700" }
+    : STATE_BADGE[poll.state] ?? STATE_BADGE.queued;
   const isUpdatingExistingWebsite = Boolean(generatedWebsite) && siteIsUpdating;
   const researchSteps = poll.steps.filter((step) => step.phase !== "site_generation");
 
@@ -247,7 +266,18 @@ export function TaskWorkflow({ taskId }: { taskId: string }) {
         </div>
 
         <div className="mt-5">
-          {isUpdatingExistingWebsite ? (
+          {editFailed ? (
+            <div
+              className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+              role="alert"
+            >
+              <p className="font-semibold">The edit was not applied.</p>
+              <p className="mt-1">{editFailureMessage}</p>
+              <p className="mt-1 text-xs text-rose-700">
+                Your existing website preview is unchanged.
+              </p>
+            </div>
+          ) : isUpdatingExistingWebsite ? (
             <div
               className="flex items-center gap-2 text-sm text-indigo-700"
               role="status"
@@ -291,7 +321,7 @@ export function TaskWorkflow({ taskId }: { taskId: string }) {
       </section>
 
       {/* Failed state */}
-      {poll.state === "failed" && (
+      {poll.state === "failed" && !editFailed && (
         <section className="rounded-2xl border border-rose-200 bg-rose-50 p-6 text-sm text-rose-700">
           <h2 className="text-base font-semibold text-rose-800">
             The workflow failed

@@ -220,6 +220,11 @@ function ChatPanel({
               bubble: "border border-emerald-200 bg-emerald-50 text-emerald-950",
               badge: "bg-emerald-100 text-emerald-800",
             },
+            edit_failed: {
+              label: "Edit not applied",
+              bubble: "border border-rose-200 bg-rose-50 text-rose-950",
+              badge: "bg-rose-100 text-rose-800",
+            },
             pick_element: {
               label: "Needs your selection",
               bubble: "border border-amber-200 bg-amber-50 text-amber-950",
@@ -269,8 +274,7 @@ function ChatPanel({
                   <button
                     type="button"
                     onClick={onRequestPick}
-                    disabled={running}
-                    className="mt-2 rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 disabled:opacity-50"
+                    className="mt-2 rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-50"
                   >
                     Pick element
                   </button>

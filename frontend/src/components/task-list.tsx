@@ -2,7 +2,6 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
-import { TaskActions } from "@/components/task-actions";
 import type { TaskListItem } from "@/lib/types";
 
 function formatDate(value?: string | null): string {
@@ -180,19 +179,6 @@ export function TaskList() {
                 Open →
               </span>
             </Link>
-            <TaskActions
-              taskId={task.task_id}
-              state={task.state}
-              onAction={(action) => {
-                if (action === "delete") {
-                  setTasks((items) =>
-                    items?.filter((item) => item.task_id !== task.task_id) ?? [],
-                  );
-                } else {
-                  void loadTasks();
-                }
-              }}
-            />
           </li>
         );
       })}

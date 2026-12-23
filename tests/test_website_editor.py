@@ -92,9 +92,18 @@ class WebsiteEditorTests(unittest.IsolatedAsyncioTestCase):
             content=json.dumps({"status": "qa_failed", "summary": "Not saved."}),
         )
         self.assertEqual(
-            _assistant_chat_metadata(state)["manager_response"]["intent"],
-            "answer",
+            _assistant_chat_metadata(state)["manager_response"],
+            {"intent": "edit_failed", "message": "Not saved."},
         )
+        state["structured_response"] = None
+        self.assertEqual(
+            _assistant_chat_metadata(state)["manager_response"]["intent"],
+            "edit_failed",
+        )
+        state["structured_response"] = {
+            "intent": "answer",
+            "message": "The requested edit is done.",
+        }
         state["messages"][-2] = SimpleNamespace(
             type="tool",
             name="undo_website_edit",
@@ -124,8 +133,14 @@ class WebsiteEditorTests(unittest.IsolatedAsyncioTestCase):
                             "html": "<main>Previous home</main>",
                         }
                     ],
+                    "shared_components": {
+                        "header_html": "<header>Previous</header>",
+                    },
                     "qa_report": {"passed": True, "summary": "Previous QA."},
                     "qa_passed": True,
+                },
+                "shared_components": {
+                    "header_html": "<header>Current</header>",
                 },
                 "qa_report": {"passed": True, "summary": "Current QA."},
                 "qa_passed": True,
@@ -146,6 +161,7 @@ class WebsiteEditorTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(update["qa_report"]["summary"], "Previous QA.")
         self.assertTrue(update["qa_passed"])
+        self.assertNotIn("shared_components", update)
         self.assertIsNone(update["website_edit_undo"])
         self.assertEqual(json.loads(update["messages"][0].content)["status"], "undone")
 
@@ -424,6 +440,34 @@ class WebsiteEditorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("About</h1>", match["element"])
         self.assertIn("Home</h1>", working_pages[0])
         self.assertIn("About updated</h1>", working_pages[1])
+
+    async def test_update_element_edits_shared_markup_only_on_selected_page(self):
+        state = {
+            "pages": [
+                '<html><body><header><a id="brand">Acme</a></header>Home</body></html>',
+                '<html><body><header><a id="brand">Acme</a></header>About</body></html>',
+            ],
+            "page_specs": [
+                {"slug": "home", "page_name": "Home"},
+                {"slug": "about", "page_name": "About"},
+            ],
+            "shared_components": {
+                "header_html": '<header><a id="brand">Acme</a></header>',
+            },
+        }
+        tools, working_pages = _build_editor_tools(state)
+        update = next(tool for tool in tools if tool.name == "update_element")
+
+        update.invoke(
+            {
+                "page_slug": "home",
+                "id": "brand",
+                "new_element": '<a id="brand" class="brand">Example</a>',
+            }
+        )
+
+        self.assertIn(">Example</a>", working_pages[0])
+        self.assertIn(">Acme</a>", working_pages[1])
 
     async def test_selected_element_from_manager_state_reaches_editor_graph(self):
         state = {

@@ -36,7 +36,6 @@ class WebsiteEditorState(TypedDict, total=False):
     brand_name: str
     website_wireframe: dict[str, Any]
     design_system: dict[str, Any]
-    shared_components: dict[str, Any]
     website_content: dict[str, Any]
     page_specs: list[dict[str, Any]]
     page_context: list[dict[str, Any]]

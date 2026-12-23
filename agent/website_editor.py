@@ -212,7 +212,7 @@ def _build_editor_tools(
         id: str,
         new_element: str,
     ) -> dict[str, Any]:
-        """Replace one element on a page slug while preserving a section's stable ID."""
+        """Replace one element on the specified page."""
         page_index = page_indices_by_slug.get(page_slug)
         if page_index is None:
             raise ValueError(f"No page with slug '{page_slug}' exists in the editor state.")
@@ -448,7 +448,6 @@ async def call_website_editor(
             "brand_name": runtime.state.get("brand_name", ""),
             "website_wireframe": wireframe,
             "design_system": runtime.state.get("design_system") or {},
-            "shared_components": runtime.state.get("shared_components") or {},
             "website_content": website_content,
             "page_specs": page_specs,
             "page_context": page_context,
