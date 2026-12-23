@@ -54,6 +54,7 @@ def _dispatch_page_sends(
         payload = {
             "brand_name": state.get("brand_name", ""),
             "user_prompt": state.get("user_prompt", ""),
+            "brand_guideline": state.get("brand_guideline", {}),
             "design_system": state.get("design_system", {}),
             "shared_components": state.get("shared_components", {}),
             "global_content": global_content,

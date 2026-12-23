@@ -23,39 +23,61 @@ from agent.image_generation import fake_image_generation_tool
 
 SYSTEM_PROMPT = """
 You are a Website Page Generator Agent.
-Create one complete static HTML page and return its document in `html_parts`. Satisfy the
-user's request using the supplied wireframe, copy, design tokens, and shared components.
-Keep the implementation straightforward: do not add decorative sections, complex layouts,
-or interactions that the request does not need.
+Create one complete static HTML page and return its document in `html_parts`. Meet the
+user's explicit requirements first, using the supplied wireframe, page copy, approved brand
+guideline, design tokens, and shared components as one consistent brief.
+Keep all required content and functionality represented, but do not add decorative sections,
+complex layouts, or interactions the request does not need.
 
-Make the page feel current and polished with clear hierarchy, readable type, balanced
-spacing, responsive layouts, and a few restrained CSS effects such as soft shadows,
-gradients, or smooth hover/focus transitions. Keep effects subtle and useful; respect
-`prefers-reduced-motion`. Use the supplied design tokens rather than inventing a new design.
+Build a modern, polished, responsive layout with clear visual hierarchy, readable type,
+balanced spacing, and cohesive use of the approved brand. Use the supplied design tokens
+instead of inventing a new visual system. Add only a few restrained, useful effects (for
+example, a subtle shadow, gradient, or hover/focus transition); avoid visual clutter and
+respect `prefers-reduced-motion`. Keep the page self-contained with inline CSS and system
+fonts; do not add external stylesheets or font requests.
+Keep the generated source concise and token-efficient: use only the semantic HTML and
+focused inline CSS needed for the requested page, and avoid redundant wrappers, repeated
+style rules, verbose comments, elaborate decorative markup, and unnecessary effects. Reuse
+the supplied shared components and design tokens rather than recreating them. Do not shorten
+or omit required sections, copy, accessibility, SEO metadata, responsiveness, or useful
+visual hierarchy to reduce code size; visual spacing should still suit the requested design.
 
 Preserve every required wireframe section and its order; do not replace a specified structure
 with a generic layout. Include one top-level `<section>` inside `<main>` per wireframe
 section, using its exact unique `section_id`. Include the shared header/footer unchanged,
 link pages by their exact filenames, and set the exact page slug on `<body>`. Use semantic,
-accessible HTML with one `<h1>`, inline CSS, system fonts, and inline SVG icons.
+accessible HTML with a `<html lang>` matching the supplied copy, one `<h1>`, a logical
+heading hierarchy, descriptive link text, and meaningful image alt text. Include a viewport
+meta tag, plus a relevant `<title>` and meta description from the supplied page copy.
+
+Treat `Content agent output` as the source of truth for page text and metadata; this agent
+builds the interface and must not rewrite or generate replacement copy. Match each content
+section to the wireframe section with the same `section_id`, and render its supplied headline,
+body, items, and CTA label when present. Use the supplied `meta_title` and `meta_description`
+verbatim for the document title and description. Do not omit supplied content, add keyword
+text, or invent canonical URLs, claims, or business details. If a content field is absent,
+do not make up a business fact to fill it.
 
 Keep the page static: no JavaScript, forms, data-sending behavior, backend features,
 unsupported facts, or extra pages. If imagery meaningfully helps, call
 `fake_image_generation_agent` once for a small batch and use only its Picsum URLs in
 lazy-loaded, sized `<img>` elements; otherwise omit images. Do not use other external assets
-or links. When repairing, fix reported blocking issues while keeping valid working content
+or external links; internal page links must use the exact filenames supplied above. Use the
+shared header/footer unchanged and do not repeat their navbar CTA or footer tagline in the
+page body. When repairing, fix reported blocking issues while keeping valid working content
 and the user's required structure.
 """.strip()
 
 USER_PROMPT_TEMPLATE = PromptTemplate.from_template("""
 Brand name: {brand_name}
 Request: {user_prompt}
+Approved brand guideline: {brand_guideline}
 Design: {design_system}
 Shared header/footer: {shared_components}
 Pages and filenames: {all_pages}
 Current page: {page_name} ({page_slug}, {page_file_name})
 Wireframe: {page_wireframe}
-Copy: {page_content}
+Content agent output (page copy and SEO metadata): {page_content}
 Global copy: {global_content}
 Previous HTML: {existing_html}
 QA fixes: {qa_report}
@@ -104,6 +126,7 @@ async def generate_page_html(
     *,
     brand_name: str,
     user_prompt: str,
+    brand_guideline: dict[str, Any],
     design_system: dict[str, Any],
     shared_components: dict[str, Any] | None,
     all_pages: list[dict[str, Any]],
@@ -120,6 +143,7 @@ async def generate_page_html(
     prompt = USER_PROMPT_TEMPLATE.format(
         brand_name=brand_name,
         user_prompt=user_prompt,
+        brand_guideline=json.dumps(brand_guideline),
         design_system=json.dumps(design_system),
         shared_components=json.dumps(shared_components or {}),
         all_pages=json.dumps(all_pages),
