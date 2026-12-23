@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { TaskActions } from "@/components/task-actions";
 import type { TaskListItem } from "@/lib/types";
 
 function formatDate(value?: string | null): string {
@@ -16,6 +17,33 @@ function formatDate(value?: string | null): string {
 }
 
 function statusBadge(task: TaskListItem) {
+  if (
+    task.state === "running" ||
+    task.state === "queued" ||
+    task.state === "retrying" ||
+    task.state === "cancelling"
+  ) {
+    return {
+      label:
+        task.state === "queued"
+          ? "Queued"
+          : task.state === "retrying"
+            ? "Retrying"
+            : task.state === "cancelling"
+              ? "Cancelling"
+              : "Running",
+      className: "bg-indigo-50 text-indigo-700",
+    };
+  }
+  if (task.state === "failed") {
+    return { label: "Failed", className: "bg-rose-50 text-rose-700" };
+  }
+  if (task.state === "cancelled") {
+    return { label: "Cancelled", className: "bg-slate-100 text-slate-600" };
+  }
+  if (task.state === "awaiting_approval") {
+    return { label: "Needs review", className: "bg-violet-50 text-violet-700" };
+  }
   if (task.has_website) {
     return {
       label: "Website ready",
@@ -38,38 +66,47 @@ export function TaskList() {
   const [tasks, setTasks] = useState<TaskListItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    let cancelled = false;
-
-    async function load() {
-      try {
-        const res = await fetch("/api/workflow/tasks", { cache: "no-store" });
-        if (!res.ok) {
-          let message = `Request failed (${res.status})`;
-          try {
-            const data = (await res.json()) as { detail?: string };
-            if (data.detail) message = data.detail;
-          } catch {
-            // Keep default message.
-          }
-          if (!cancelled) setError(message);
-          return;
+  const loadTasks = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const res = await fetch("/api/workflow/tasks", {
+        cache: "no-store",
+        signal,
+      });
+      if (!res.ok) {
+        let message = `Request failed (${res.status})`;
+        try {
+          const data = (await res.json()) as { detail?: string };
+          if (data.detail) message = data.detail;
+        } catch {
+          // Keep default message.
         }
-        const data = (await res.json()) as TaskListItem[];
-        if (!cancelled) {
-          setTasks(Array.isArray(data) ? data : []);
-          setError(null);
-        }
-      } catch {
-        if (!cancelled) setError("Cannot reach the server.");
+        if (!signal?.aborted) setError(message);
+        return;
       }
+      const data = (await res.json()) as TaskListItem[];
+      if (!signal?.aborted) {
+        setTasks(Array.isArray(data) ? data : []);
+        setError(null);
+      }
+    } catch {
+      if (!signal?.aborted) setError("Cannot reach the server.");
     }
-
-    void load();
-    return () => {
-      cancelled = true;
-    };
   }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const initialLoad = setTimeout(() => {
+      void loadTasks(controller.signal);
+    }, 0);
+    const interval = setInterval(() => {
+      void loadTasks();
+    }, 5000);
+    return () => {
+      clearTimeout(initialLoad);
+      controller.abort();
+      clearInterval(interval);
+    };
+  }, [loadTasks]);
 
   if (error) {
     return (
@@ -115,10 +152,13 @@ export function TaskList() {
         const badge = statusBadge(task);
         const date = formatDate(task.created_at);
         return (
-          <li key={task.task_id}>
+          <li
+            key={task.task_id}
+            className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between sm:px-5"
+          >
             <Link
               href={`/tasks/${task.task_id}`}
-              className="flex items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white px-5 py-4 shadow-sm transition hover:border-indigo-200 hover:shadow-md"
+              className="flex min-w-0 flex-1 items-center justify-between gap-4 rounded-xl transition hover:text-indigo-700"
             >
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
@@ -140,6 +180,19 @@ export function TaskList() {
                 Open →
               </span>
             </Link>
+            <TaskActions
+              taskId={task.task_id}
+              state={task.state}
+              onAction={(action) => {
+                if (action === "delete") {
+                  setTasks((items) =>
+                    items?.filter((item) => item.task_id !== task.task_id) ?? [],
+                  );
+                } else {
+                  void loadTasks();
+                }
+              }}
+            />
           </li>
         );
       })}

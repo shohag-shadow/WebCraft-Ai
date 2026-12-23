@@ -1,22 +1,26 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { ApprovalForm } from "@/components/approval-form";
 import { BrandGuidelineView } from "@/components/brand-guideline-view";
 import { SiteWorkspace } from "@/components/site-workspace";
+import { TaskActions } from "@/components/task-actions";
 import type { GeneratedWebsite, PollStep, TaskPoll } from "@/lib/types";
 
 const STATE_BADGE: Record<string, { label: string; className: string }> = {
   queued: { label: "Queued", className: "bg-slate-100 text-slate-600" },
   running: { label: "Running", className: "bg-indigo-50 text-indigo-700" },
   retrying: { label: "Retrying", className: "bg-amber-50 text-amber-700" },
+  cancelling: { label: "Cancelling", className: "bg-amber-50 text-amber-700" },
   awaiting_approval: {
     label: "Needs review",
     className: "bg-violet-50 text-violet-700",
   },
   completed: { label: "Completed", className: "bg-emerald-50 text-emerald-700" },
   failed: { label: "Failed", className: "bg-rose-50 text-rose-700" },
+  cancelled: { label: "Cancelled", className: "bg-slate-100 text-slate-600" },
 };
 
 function StepIcon({ status }: { status: PollStep["status"] }) {
@@ -75,6 +79,7 @@ function StepList({ steps }: { steps: PollStep[] }) {
 }
 
 export function TaskWorkflow({ taskId }: { taskId: string }) {
+  const router = useRouter();
   const [poll, setPoll] = useState<TaskPoll | null>(null);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -108,7 +113,7 @@ export function TaskWorkflow({ taskId }: { taskId: string }) {
         setPoll(data);
         setFetchError(null);
 
-        const terminal = data.state === "completed" || data.state === "failed";
+        const terminal = ["completed", "failed", "cancelled"].includes(data.state);
         if (!terminal) {
           const delay =
             data.state === "awaiting_approval" ? 4000 : 2000;
@@ -220,12 +225,25 @@ export function TaskWorkflow({ taskId }: { taskId: string }) {
               {poll.business.business_name || "Your task"}
             </h1>
           </div>
-          <span
-            className={`inline-flex w-fit items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${badge.className}`}
-          >
-            <span className="h-1.5 w-1.5 rounded-full bg-current" />
-            {badge.label}
-          </span>
+          <div className="flex flex-wrap items-center gap-3">
+            <span
+              className={`inline-flex w-fit items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${badge.className}`}
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-current" />
+              {badge.label}
+            </span>
+            <TaskActions
+              taskId={taskId}
+              state={poll.state}
+              onAction={(action) => {
+                if (action === "delete") {
+                  router.push("/dashboard");
+                } else {
+                  setRefreshKey((key) => key + 1);
+                }
+              }}
+            />
+          </div>
         </div>
 
         <div className="mt-5">
@@ -290,6 +308,17 @@ export function TaskWorkflow({ taskId }: { taskId: string }) {
           >
             Start a new task
           </Link>
+        </section>
+      )}
+
+      {poll.state === "cancelled" && (
+        <section className="rounded-2xl border border-slate-200 bg-slate-50 p-6 text-sm text-slate-700">
+          <h2 className="text-base font-semibold text-slate-900">
+            The workflow was cancelled
+          </h2>
+          <p className="mt-2">
+            You can retry this task or remove it using the controls above.
+          </p>
         </section>
       )}
 

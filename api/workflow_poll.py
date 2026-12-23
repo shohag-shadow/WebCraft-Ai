@@ -27,6 +27,18 @@ def job_key(task_id: str) -> str:
     return f"task_job:{task_id}"
 
 
+def job_payload_key(task_id: str) -> str:
+    return f"task_job_payload:{task_id}"
+
+
+def cancel_key(task_id: str) -> str:
+    return f"task_cancelled:{task_id}"
+
+
+def active_key(task_id: str) -> str:
+    return f"task_active:{task_id}"
+
+
 def events_key(task_id: str) -> str:
     return f"workflow:events:{task_id}"
 
@@ -73,6 +85,8 @@ PHASE_LABELS: dict[str, str] = {
     "site_generation": "Generating your website",
     "completed": "Workflow complete",
     "failed": "Workflow failed",
+    "cancelled": "Workflow cancelled",
+    "cancelling": "Stopping the workflow",
     "retrying": "Retrying after an error",
 }
 
@@ -358,9 +372,16 @@ async def build_poll_response(
     snapshot = await load_snapshot(task_id)
     meta = await load_meta(task_id)
     job_id = await redis_client.get(job_key(task_id))  # type: ignore[misc]
+    cancelled = bool(await redis_client.get(cancel_key(task_id)))  # type: ignore[misc]
+    stopping = bool(await redis_client.get(active_key(task_id)))  # type: ignore[misc]
 
     steps = _build_steps(history, snapshot)
-    state_name, phase = _latest_active_phase(history, celery_state, snapshot)
+    if cancelled:
+        state_name, phase = (
+            ("cancelling", "cancelling") if stopping else ("cancelled", "cancelled")
+        )
+    else:
+        state_name, phase = _latest_active_phase(history, celery_state, snapshot)
     if state_name == "running":
         # Mark the first pending step as running when the worker just started.
         if not any(step.status == "running" for step in steps):
@@ -420,6 +441,10 @@ async def build_poll_response(
         )
     elif state_name == "failed":
         message = error or "The workflow failed after all retry attempts."
+    elif state_name == "cancelled":
+        message = "The workflow was cancelled."
+    elif state_name == "cancelling":
+        message = "Stopping the workflow..."
     elif state_name == "completed":
         message = "The workflow completed successfully."
     elif latest_event and isinstance(latest_event.get("message"), str):

@@ -43,6 +43,7 @@ EVENT_TTL_SECONDS = 60 * 60 * 24 * 7  # 7 days
 SNAPSHOT_TTL_SECONDS = 60 * 60 * 24 * 7
 MAX_RETRIES = celery_settings.MAX_RETRIES
 DEAD_LETTER_QUEUE = celery_settings.DEAD_LETTER_QUEUE
+ACTIVE_TTL_SECONDS = 120
 
 redis_client = redis.Redis.from_url(
     celery_settings.WORKFLOW_REDIS_URL, decode_responses=True
@@ -82,6 +83,54 @@ def dlq_key(task_id: str) -> str:
 
 def messages_key(task_id: str) -> str:
     return f"workflow:messages:{task_id}"
+
+
+def cancel_key(task_id: str) -> str:
+    return f"task_cancelled:{task_id}"
+
+
+def active_key(task_id: str) -> str:
+    return f"task_active:{task_id}"
+
+
+class WorkflowCancelled(Exception):
+    """Raised when a user requests cancellation of an active workflow."""
+
+
+async def _run_with_cancellation(awaitable: Any, task_id: str) -> Any:
+    """Cancel the active graph cooperatively when its Redis marker is set."""
+    if await asyncio.to_thread(redis_client.get, cancel_key(task_id)):
+        raise WorkflowCancelled
+
+    execution = asyncio.create_task(awaitable)
+    last_heartbeat = time.monotonic()
+    try:
+        while True:
+            done, _ = await asyncio.wait({execution}, timeout=1)
+            if done:
+                return await execution
+            if time.monotonic() - last_heartbeat >= 30:
+                await asyncio.to_thread(
+                    redis_client.expire,
+                    active_key(task_id),
+                    ACTIVE_TTL_SECONDS,
+                )
+                last_heartbeat = time.monotonic()
+            if await asyncio.to_thread(redis_client.get, cancel_key(task_id)):
+                execution.cancel()
+                try:
+                    await execution
+                except asyncio.CancelledError:
+                    pass
+                raise WorkflowCancelled
+    except BaseException:
+        if not execution.done():
+            execution.cancel()
+            try:
+                await execution
+            except asyncio.CancelledError:
+                pass
+        raise
 
 
 def append_chat_message(
@@ -512,6 +561,7 @@ def run_brand_manager_task(
     record_chat: bool = False,
     selected_element_id: str | None = None,
     selected_page_slug: str | None = None,
+    resume_existing: bool = False,
 ) -> dict[str, Any]:
     job_id = self.request.id
     with log_context(task_id=task_id, job_id=job_id):
@@ -524,24 +574,34 @@ def run_brand_manager_task(
             self.max_retries,
         )
         try:
+            redis_client.set(active_key(task_id), "1", ex=ACTIVE_TTL_SECONDS)
+            if redis_client.get(cancel_key(task_id)):
+                raise WorkflowCancelled
             loop = _get_worker_loop()
             result = loop.run_until_complete(
-                _execute_manager_stream(
-                    task_instance=self,
-                    task_id=task_id,
-                    user_message=user_message,
-                    is_first_turn=is_first_turn,
-                    brand_name=brand_name,
-                    business_niche=business_niche,
-                    user_prompt=user_prompt,
-                    record_chat=record_chat,
-                    selected_element_id=selected_element_id,
-                    selected_page_slug=selected_page_slug,
-                    is_retry=self.request.retries > 0,
+                _run_with_cancellation(
+                    _execute_manager_stream(
+                        task_instance=self,
+                        task_id=task_id,
+                        user_message=user_message,
+                        is_first_turn=is_first_turn,
+                        brand_name=brand_name,
+                        business_niche=business_niche,
+                        user_prompt=user_prompt,
+                        record_chat=record_chat,
+                        selected_element_id=selected_element_id,
+                        selected_page_slug=selected_page_slug,
+                        is_retry=self.request.retries > 0 or resume_existing,
+                    ),
+                    task_id,
                 )
             )
             logger.info("Worker finished task successfully")
             return result
+        except WorkflowCancelled:
+            logger.info("Workflow cancellation acknowledged")
+            self.update_state(state="REVOKED", meta={"task_id": task_id})
+            raise Ignore()
         except Ignore:
             logger.warning("Worker task raised Ignore; stopping without retry")
             raise
@@ -614,3 +674,5 @@ def run_brand_manager_task(
             )
             # Re-raise so Celery marks the task FAILURE with a valid exception payload.
             raise
+        finally:
+            redis_client.delete(active_key(task_id))

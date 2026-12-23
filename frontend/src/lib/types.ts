@@ -140,4 +140,5 @@ export type TaskListItem = {
   created_at?: string | null;
   brand_guideline_approved: boolean;
   has_website: boolean;
+  state: string;
 };

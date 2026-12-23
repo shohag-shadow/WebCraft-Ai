@@ -7,14 +7,18 @@ from typing import Annotated, Any, Optional
 from celery.result import AsyncResult
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field, model_validator
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from api.routers.auth import get_current_user
 from logging_config import log_context
 from api.workflow_poll import (
     TASK_TTL_SECONDS,
     TaskPollResponse,
+    active_key,
     build_poll_response,
+    cancel_key,
     job_key,
+    job_payload_key,
     load_meta,
     load_snapshot,
     messages_key,
@@ -24,6 +28,7 @@ from api.workflow_poll import (
 )
 from database.schemas.user import User
 from services.celery import celery_app, run_brand_manager_task
+from settings import checkpointer_url
 
 workflow_router = APIRouter(prefix="/workflow", tags=["workflow"])
 logger = logging.getLogger(__name__)
@@ -82,6 +87,12 @@ class TaskListItem(BaseModel):
     created_at: Optional[str] = None
     brand_guideline_approved: bool = False
     has_website: bool = False
+    state: str = "queued"
+
+
+class TaskActionResponse(BaseModel):
+    task_id: str
+    status: str
 
 
 async def _require_task_owner(task_id: str, user_id: int) -> None:
@@ -183,20 +194,24 @@ async def _dispatch_job(
             record_chat,
             len(user_message or ""),
         )
+        job_payload = {
+            "task_id": task_id,
+            "user_message": user_message,
+            "is_first_turn": is_first_turn,
+            "brand_name": brand_name,
+            "business_niche": business_niche,
+            "user_prompt": user_prompt,
+            "record_chat": record_chat,
+            "selected_element_id": selected_element_id,
+            "selected_page_slug": selected_page_slug,
+            "resume_existing": False,
+        }
         try:
-            run_brand_manager_task.apply_async(
-                kwargs={
-                    "task_id": task_id,
-                    "user_message": user_message,
-                    "is_first_turn": is_first_turn,
-                    "brand_name": brand_name,
-                    "business_niche": business_niche,
-                    "user_prompt": user_prompt,
-                    "record_chat": record_chat,
-                    "selected_element_id": selected_element_id,
-                    "selected_page_slug": selected_page_slug,
-                },
-                task_id=job_id,
+            run_brand_manager_task.apply_async(kwargs=job_payload, task_id=job_id)
+            await redis_client.set(
+                job_payload_key(task_id),
+                json.dumps(job_payload),
+                ex=TASK_TTL_SECONDS,
             )
             await redis_client.set(job_key(task_id), job_id, ex=TASK_TTL_SECONDS)
         except Exception:
@@ -270,6 +285,20 @@ async def list_workflow_tasks(
             task_id = key.split(":", 1)[1]
             meta = await load_meta(task_id)
             snapshot = await load_snapshot(task_id)
+            current_job_id = await redis_client.get(job_key(task_id))  # type: ignore[misc]
+            task_result = (
+                AsyncResult(current_job_id, app=celery_app) if current_job_id else None
+            )
+            poll = await build_poll_response(
+                task_id=task_id,
+                celery_state=task_result.state if task_result else "PENDING",
+                task_info=(
+                    task_result.info
+                    if task_result
+                    and task_result.state in {"PROGRESS", "RETRY", "FAILURE", "SUCCESS"}
+                    else None
+                ),
+            )
             items.append(
                 TaskListItem(
                     task_id=task_id,
@@ -291,6 +320,7 @@ async def list_workflow_tasks(
                             )
                         )
                     ),
+                    state=poll.state,
                 )
             )
         items.sort(key=lambda item: item.created_at or "", reverse=True)
@@ -352,6 +382,152 @@ async def send_task_message(
         )
         logger.info("Follow-up message dispatched: job=%s", job_id)
     return TaskDispatchedResponse(task_id=task_id, job_id=job_id, status="queued")
+
+
+@workflow_router.post(
+    "/tasks/{task_id}/retry",
+    response_model=TaskDispatchedResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def retry_workflow_task(
+    task_id: str,
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> TaskDispatchedResponse:
+    """Retry the last failed or cancelled workflow job using its original inputs."""
+    with log_context(user_id=current_user.id, task_id=task_id):
+        await _require_task_owner(task_id, current_user.id)
+        existing_job_id: str | None = await redis_client.get(job_key(task_id))  # type: ignore[misc]
+        if not existing_job_id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Task not found or expired.",
+            )
+        previous = AsyncResult(existing_job_id, app=celery_app)
+        was_cancelled = bool(await redis_client.get(cancel_key(task_id)))  # type: ignore[misc]
+        if not was_cancelled and previous.state not in {"FAILURE", "REVOKED", "IGNORED"}:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Only failed or cancelled tasks can be retried.",
+            )
+        if await redis_client.get(active_key(task_id)):  # type: ignore[misc]
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="The task is still stopping. Try again shortly.",
+            )
+        raw_payload = await redis_client.get(job_payload_key(task_id))  # type: ignore[misc]
+        try:
+            payload = json.loads(raw_payload) if raw_payload else None
+        except (TypeError, ValueError):
+            payload = None
+        if not isinstance(payload, dict):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This task cannot be retried because its original request has expired.",
+            )
+
+        payload["resume_existing"] = True
+        job_id = uuid.uuid4().hex
+        await redis_client.delete(cancel_key(task_id))  # type: ignore[misc]
+        try:
+            run_brand_manager_task.apply_async(kwargs=payload, task_id=job_id)
+        except Exception:
+            if was_cancelled:
+                await redis_client.set(
+                    cancel_key(task_id), "1", ex=TASK_TTL_SECONDS
+                )  # type: ignore[misc]
+            logger.exception("Failed to dispatch workflow retry")
+            raise
+        await redis_client.set(
+            job_payload_key(task_id),
+            json.dumps(payload),
+            ex=TASK_TTL_SECONDS,
+        )
+        await redis_client.set(job_key(task_id), job_id, ex=TASK_TTL_SECONDS)  # type: ignore[misc]
+        logger.info("Workflow retry dispatched: previous_job=%s job=%s", existing_job_id, job_id)
+    return TaskDispatchedResponse(task_id=task_id, job_id=job_id, status="queued")
+
+
+@workflow_router.post(
+    "/tasks/{task_id}/cancel",
+    response_model=TaskActionResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def cancel_workflow_task(
+    task_id: str,
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> TaskActionResponse:
+    """Request cancellation of a queued or running workflow task."""
+    with log_context(user_id=current_user.id, task_id=task_id):
+        await _require_task_owner(task_id, current_user.id)
+        job_id: str | None = await redis_client.get(job_key(task_id))  # type: ignore[misc]
+        if not job_id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Task not found or expired.",
+            )
+        if await redis_client.get(cancel_key(task_id)):  # type: ignore[misc]
+            return TaskActionResponse(task_id=task_id, status="cancelling")
+        task_result = AsyncResult(job_id, app=celery_app)
+        if task_result.ready():
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This task has already finished.",
+            )
+        await redis_client.set(cancel_key(task_id), "1", ex=TASK_TTL_SECONDS)  # type: ignore[misc]
+        celery_app.control.revoke(job_id, terminate=False)
+        logger.info("Workflow cancellation requested: job=%s", job_id)
+    return TaskActionResponse(task_id=task_id, status="cancelling")
+
+
+@workflow_router.delete(
+    "/tasks/{task_id}",
+    response_model=TaskActionResponse,
+)
+async def delete_workflow_task(
+    task_id: str,
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> TaskActionResponse:
+    """Delete a finished or cancelled task and its stored workflow data."""
+    with log_context(user_id=current_user.id, task_id=task_id):
+        await _require_task_owner(task_id, current_user.id)
+        if await redis_client.get(active_key(task_id)):  # type: ignore[misc]
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Cancel the running task and wait for it to stop before removing it.",
+            )
+        job_id: str | None = await redis_client.get(job_key(task_id))  # type: ignore[misc]
+        task_result = AsyncResult(job_id, app=celery_app) if job_id else None
+        is_cancelled = bool(await redis_client.get(cancel_key(task_id)))  # type: ignore[misc]
+        if not is_cancelled and (task_result is None or not task_result.ready()):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Cancel a queued or running task before removing it.",
+            )
+
+        async with AsyncPostgresSaver.from_conn_string(checkpointer_url) as checkpointer:
+            await checkpointer.setup()
+            await checkpointer.adelete_thread(task_id)
+        if task_result:
+            task_result.forget()
+        if is_cancelled:
+            await redis_client.set(cancel_key(task_id), "deleted", ex=60)  # type: ignore[misc]
+        redis_keys = [
+            owner_key(task_id),
+            meta_key(task_id),
+            job_key(task_id),
+            job_payload_key(task_id),
+            messages_key(task_id),
+            f"workflow:events:{task_id}",
+            f"workflow:snapshot:{task_id}",
+            f"workflow:dlq:{task_id}",
+        ]
+        if not is_cancelled:
+            redis_keys.append(cancel_key(task_id))
+        await redis_client.delete(
+            *redis_keys
+        )  # type: ignore[misc]
+        logger.info("Workflow task deleted")
+    return TaskActionResponse(task_id=task_id, status="deleted")
 
 
 @workflow_router.post(

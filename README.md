@@ -288,6 +288,9 @@ All workflow endpoints require a valid access token.
 | `POST` | `/workflow/tasks` | Create a brand and website workflow |
 | `GET` | `/workflow/tasks` | List tasks owned by the current user |
 | `GET` | `/workflow/tasks/{task_id}` | Poll status, events, snapshots, and chat history |
+| `POST` | `/workflow/tasks/{task_id}/retry` | Retry a failed or cancelled task |
+| `POST` | `/workflow/tasks/{task_id}/cancel` | Cancel a queued or running task |
+| `DELETE` | `/workflow/tasks/{task_id}` | Remove a finished or cancelled task and its saved data |
 | `POST` | `/workflow/tasks/{task_id}/messages` | Send follow-up feedback |
 | `POST` | `/workflow/tasks/{task_id}/brand-guideline` | Approve or revise the brand guideline |
 
@@ -296,7 +299,7 @@ The FastAPI login route accepts form fields (`username` and `password`). `userna
 ## Data and delivery behavior
 
 - PostgreSQL stores application users and LangGraph checkpoint state.
-- Redis stores workflow ownership, task metadata, chat messages, event history, snapshots, and Celery results.
+- Redis stores workflow ownership, task metadata, replayable job inputs, cancellation markers, chat messages, event history, snapshots, and Celery results.
 - Task snapshots and events expire after 7 days.
 - Workflow tasks are owned by the creating user and cannot be polled or continued by another account.
 - A follow-up or approval cannot be dispatched while the previous Celery job is still running.
