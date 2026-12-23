@@ -32,7 +32,7 @@ The application combines a FastAPI backend, Celery and Redis workflow queue, Pos
 5. Approval unlocks the execution subgraph:
    wireframe, design system, content, shared navigation/footer, page generation, and QA.
 6. WebCraft AI creates 2-3 static pages and saves the generated HTML in the task snapshot.
-7. Follow-up messages continue in the same LangGraph thread. The website editor can make focused changes to existing page elements using the wireframe and design system; if the target is ambiguous, it asks the user for a section or element ID. Its editing subgraph runs dedicated QA on changed pages and allows one repair attempt before saving; it does not trigger the full generation QA workflow.
+7. Follow-up messages continue in the same LangGraph thread. The website editor can inspect elements and their parent elements, then make focused changes using the wireframe and design system; it uses page slugs to select pages and asks for a section/element ID or page slug if the target is ambiguous. Its editing subgraph runs dedicated QA on changed pages and allows one repair attempt before saving; it does not trigger the full generation QA workflow.
 
 Generated pages use self-contained HTML and inline CSS. Optional placeholder photographs come from deterministic Picsum URLs, so an internet connection is needed to display those images. No external JavaScript or stylesheets are loaded.
 

@@ -52,7 +52,7 @@ class WebsiteEditorState(TypedDict, total=False):
 async def editor_agent_node(state: WebsiteEditorState) -> dict[str, Any]:
     """Run one structured editing attempt against isolated working page copies."""
     pages_before = list(state.get("pages") or [])
-    editor_tools, working_pages = _build_editor_tools(pages_before)
+    editor_tools, working_pages = _build_editor_tools(state)
     editor_agent = create_agent(
         model=better_model,
         system_prompt=EDITOR_SYSTEM_PROMPT,

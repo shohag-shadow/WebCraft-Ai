@@ -4,6 +4,7 @@ from unittest.mock import patch
 from tools.beautiful_soup import (
     ensure_wireframe_section_ids,
     get_element_by_id,
+    get_parent_element_by_id,
     get_element_by_text,
     update_element,
 )
@@ -21,6 +22,38 @@ class BeautifulSoupToolTests(unittest.TestCase):
 
         self.assertEqual(result["page_no"], 2)
         self.assertIn("Second", result["element"])
+
+    def test_get_parent_element_by_id_returns_direct_parent(self):
+        result = get_parent_element_by_id.invoke(
+            {
+                "pages": [
+                    '<main id="content"><section><div id="target"><span>Text</span>'
+                    "</div></section></main>"
+                ],
+                "page_no": 1,
+                "id": "target",
+            }
+        )
+
+        self.assertEqual(result["parent_tag"], "section")
+        self.assertIsNone(result["parent_id"])
+        self.assertIn('<div id="target">', result["parent_element"])
+        self.assertNotIn('<main id="content">', result["parent_element"])
+
+    def test_get_parent_element_by_id_supports_wireframe_section_id(self):
+        result = get_parent_element_by_id.invoke(
+            {
+                "pages": [
+                    '<main><section id="home-hero" '
+                    'data-wireframe-section-id="home_hero"><h1>Hero</h1></section></main>'
+                ],
+                "page_no": 1,
+                "id": "home_hero",
+            }
+        )
+
+        self.assertEqual(result["parent_tag"], "main")
+        self.assertIn('data-wireframe-section-id="home_hero"', result["parent_element"])
 
     def test_get_element_by_text_returns_deepest_matches_across_pages(self):
         result = get_element_by_text.invoke(

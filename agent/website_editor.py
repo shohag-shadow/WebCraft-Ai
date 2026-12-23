@@ -1,5 +1,5 @@
 import logging
-from typing import Any, Literal
+from typing import Any, Literal, Mapping
 
 from langchain.tools import ToolRuntime, tool
 from langchain.messages import ToolMessage
@@ -11,6 +11,7 @@ from tools.beautiful_soup import (
     ensure_wireframe_section_ids,
     get_element_by_id as get_element_by_id_tool,
     get_element_by_text as get_element_by_text_tool,
+    get_parent_element_by_id as get_parent_element_by_id_tool,
     update_element as update_element_tool,
 )
 
@@ -19,14 +20,16 @@ logger = logging.getLogger(__name__)
 EDITOR_SYSTEM_PROMPT = """
 You are a careful website editor. Make only the changes requested by the user, using
 the supplied wireframe and design system as the source of truth. Use the HTML inspection
-tools before editing; use update_element to replace a complete targeted element. Never
-invent business facts or change unrelated sections.
+tools before editing; use get_parent_element_by_id when parent context is helpful, and use
+update_element to replace a complete targeted element. Never invent business facts or
+change unrelated sections.
 
 If a section_id was supplied, use that exact ID as the target. Otherwise search by the
-distinctive text or description in the request. If the search finds multiple plausible
-elements, the target cannot be located, or you are unsure which element the user means,
-do not make any changes. Return status "needs_clarification" and ask one concise question
-requesting the section or element ID (and page if needed).
+distinctive text or description in the request. Use the page_slug from the page context
+when selecting a page; never use positional page numbers. If the search finds multiple
+plausible elements, the target cannot be located, or you are unsure which element the
+user means, do not make any changes. Return status "needs_clarification" and ask one
+concise question requesting the section or element ID and page slug when needed.
 
 Use the wireframe section_id when replacing an entire section; keep its single outer
 <section> element and preserve useful existing classes, content, and structure that are
@@ -54,7 +57,7 @@ Shared components:
 Website content:
 {website_content}
 
-Pages and wireframe section IDs (page numbers are 1-based):
+Pages and wireframe section IDs (use page_slug as the stable page selector):
 {page_context}
 
 Previous editor QA feedback (empty on first attempt):
@@ -92,10 +95,10 @@ class WebsiteEditorResult(BaseModel):
 
 class ElementLookupInput(BaseModel):
     id: str = Field(..., min_length=1, description="HTML id or wireframe section_id.")
-    page_no: int | None = Field(
+    page_slug: str | None = Field(
         default=None,
-        ge=1,
-        description="1-based page number. Omit to search all pages.",
+        min_length=1,
+        description="Stable page slug. Omit to search all pages.",
     )
 
 
@@ -104,32 +107,65 @@ class ElementTextSearchInput(BaseModel):
 
 
 class ElementUpdateInput(BaseModel):
-    page_no: int = Field(..., ge=1, description="1-based page number.")
+    page_slug: str = Field(
+        ..., min_length=1, description="Stable slug of the page to edit."
+    )
     id: str = Field(..., min_length=1, description="HTML id or wireframe section_id.")
     new_element: str = Field(..., min_length=1, description="Complete replacement element HTML.")
 
 
-def _build_editor_tools(pages: list[str]):
-    working_pages = list(pages)
+def _build_editor_tools(state: Mapping[str, Any]):
+    working_pages = list(state.get("pages") or [])
+    page_specs = state.get("page_specs") or []
+    if len(page_specs) != len(working_pages):
+        raise ValueError("Editor page specs must align with the pages in graph state.")
+
+    page_slugs = [str(spec.get("slug") or "") for spec in page_specs]
+    if any(not slug for slug in page_slugs) or len(set(page_slugs)) != len(page_slugs):
+        raise ValueError("Editor page specs must contain unique, non-empty page slugs.")
+    page_names = [
+        str(spec.get("page_name") or slug)
+        for spec, slug in zip(page_specs, page_slugs)
+    ]
+    page_indices_by_slug = {slug: index for index, slug in enumerate(page_slugs)}
+
+    def page_indices(page_slug: str | None) -> list[int]:
+        if page_slug is None:
+            return list(range(len(working_pages)))
+        page_index = page_indices_by_slug.get(page_slug)
+        return [] if page_index is None else [page_index]
+
+    def identify_page(result: dict[str, Any], page_index: int) -> dict[str, Any]:
+        result.pop("page_no", None)
+        result["page_slug"] = page_slugs[page_index]
+        result["page_name"] = page_names[page_index]
+        return result
 
     @tool("get_element_by_id", args_schema=ElementLookupInput)
-    def inspect_element_by_id(id: str, page_no: int | None = None) -> dict[str, Any]:
-        """Find an element by HTML id or wireframe section_id, on one page or across all pages."""
-        page_numbers = [page_no] if page_no is not None else list(range(1, len(working_pages) + 1))
+    def inspect_element_by_id(
+        id: str,
+        page_slug: str | None = None,
+    ) -> dict[str, Any]:
+        """Find an element by HTML id or section ID, scoped by slug or across all pages."""
         matches: list[dict[str, Any]] = []
-        for current_page in page_numbers:
+        for page_index in page_indices(page_slug):
             try:
                 match = get_element_by_id_tool.invoke(
-                    {"pages": working_pages, "page_no": current_page, "id": id}
+                    {"pages": working_pages, "page_no": page_index + 1, "id": id}
                 )
             except ValueError as exc:
                 if str(exc).startswith("No element with id"):
                     continue
                 raise
-            matches.append(match)
-        if page_no is not None:
+            matches.append(identify_page(match, page_index))
+        if page_slug is not None:
             if not matches:
-                return {"matches": [], "message": f"No element with id '{id}' was found."}
+                return {
+                    "matches": [],
+                    "message": (
+                        f"No element with id '{id}' was found on page '{page_slug}'."
+                    ),
+                }
             return matches[0]
         return {
             "matches": matches,
@@ -142,36 +178,88 @@ def _build_editor_tools(pages: list[str]):
 
     @tool("get_element_by_text", args_schema=ElementTextSearchInput)
     def inspect_elements_by_text(text: str) -> dict[str, Any]:
-        """Find the most specific elements containing text and report their page and section IDs."""
+        """Find elements containing text and report their page slug and section IDs."""
         try:
-            return get_element_by_text_tool.invoke(
+            result = get_element_by_text_tool.invoke(
                 {"pages": working_pages, "text": text}
             )
         except ValueError as exc:
             if str(exc).startswith("No elements containing"):
                 return {"matches": [], "message": str(exc)}
             raise
+        result["matches"] = [
+            identify_page(match, int(match["page_no"]) - 1)
+            for match in result["matches"]
+        ]
+        return result
 
     @tool("update_element", args_schema=ElementUpdateInput)
-    def replace_element(page_no: int, id: str, new_element: str) -> dict[str, Any]:
-        """Replace one element in the working website while preserving a section's stable ID."""
+    def replace_element(
+        page_slug: str,
+        id: str,
+        new_element: str,
+    ) -> dict[str, Any]:
+        """Replace one element on a page slug while preserving a section's stable ID."""
+        page_index = page_indices_by_slug.get(page_slug)
+        if page_index is None:
+            raise ValueError(f"No page with slug '{page_slug}' exists in the editor state.")
         result = update_element_tool.invoke(
             {
                 "pages": working_pages,
-                "page_no": page_no,
+                "page_no": page_index + 1,
                 "id": id,
                 "new_element": new_element,
             }
         )
         working_pages[:] = result["pages"]
         return {
-            "page_no": page_no,
+            "page_slug": page_slug,
             "id": id,
             "updated_element": result["updated_element"],
             "message": "Element updated in the working website.",
         }
 
-    return [inspect_element_by_id, inspect_elements_by_text, replace_element], working_pages
+    @tool("get_parent_element_by_id", args_schema=ElementLookupInput)
+    def inspect_parent_element_by_id(
+        id: str,
+        page_slug: str | None = None,
+    ) -> dict[str, Any]:
+        """Find an element's direct parent, scoped by page slug or across all pages."""
+        matches: list[dict[str, Any]] = []
+        for page_index in page_indices(page_slug):
+            try:
+                match = get_parent_element_by_id_tool.invoke(
+                    {"pages": working_pages, "page_no": page_index + 1, "id": id}
+                )
+                matches.append(identify_page(match, page_index))
+            except ValueError as exc:
+                if str(exc).startswith("No element with id"):
+                    continue
+                raise
+        if page_slug is not None:
+            if not matches:
+                return {
+                    "matches": [],
+                    "message": (
+                        f"No element with id '{id}' was found on page '{page_slug}'."
+                    ),
+                }
+            return matches[0]
+        return {
+            "matches": matches,
+            "message": (
+                f"Found {len(matches)} parent match(es) for id '{id}'."
+                if matches
+                else f"No element with id '{id}' was found on any page."
+            ),
+        }
+
+    return [
+        inspect_element_by_id,
+        inspect_elements_by_text,
+        replace_element,
+        inspect_parent_element_by_id,
+    ], working_pages
 
 
 def _tool_message(runtime: ToolRuntime, result: BaseModel) -> Command:
@@ -237,7 +325,7 @@ async def call_website_editor(
 
     working_pages: list[str] = []
     page_context: list[dict[str, Any]] = []
-    for page_no, (html, spec) in enumerate(zip(raw_pages, page_specs), start=1):
+    for html, spec in zip(raw_pages, page_specs):
         blueprint = spec["blueprint"]
         normalized_html, structure_report = ensure_wireframe_section_ids(html, blueprint)
         if not structure_report["passed"]:
@@ -260,9 +348,8 @@ async def call_website_editor(
         working_pages.append(normalized_html)
         page_context.append(
             {
-                "page_no": page_no,
                 "page_name": spec["page_name"],
-                "slug": spec["slug"],
+                "page_slug": spec["slug"],
                 "file_name": spec["file_name"],
                 "sections": [
                     {

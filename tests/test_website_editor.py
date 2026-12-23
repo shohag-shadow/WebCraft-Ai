@@ -5,11 +5,64 @@ from unittest.mock import patch
 
 from agent.website_editor import (
     WebsiteEditorDecision,
+    _build_editor_tools,
     call_website_editor,
 )
 
 
 class WebsiteEditorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_editor_tools_expose_parent_lookup(self):
+        tools, _ = _build_editor_tools(
+            {
+                "pages": ['<main><section><div id="target">Text</div></section></main>'],
+                "page_specs": [{"slug": "home", "page_name": "Home"}],
+            }
+        )
+        parent_lookup = next(
+            editor_tool
+            for editor_tool in tools
+            if editor_tool.name == "get_parent_element_by_id"
+        )
+        for editor_tool in tools:
+            self.assertNotIn("pages", editor_tool.args)
+            self.assertNotIn("page_no", editor_tool.args)
+
+        result = parent_lookup.invoke({"id": "target", "page_slug": "home"})
+
+        self.assertEqual(result["page_slug"], "home")
+        self.assertEqual(result["parent_tag"], "section")
+        self.assertIn('<div id="target">', result["parent_element"])
+
+    async def test_page_slug_scopes_duplicate_element_ids(self):
+        tools, working_pages = _build_editor_tools(
+            {
+                "pages": [
+                    '<main><section><h1 id="title">Home</h1></section></main>',
+                    '<main><section><h1 id="title">About</h1></section></main>',
+                ],
+                "page_specs": [
+                    {"slug": "home", "page_name": "Home"},
+                    {"slug": "about", "page_name": "About"},
+                ],
+            }
+        )
+        inspect = next(tool for tool in tools if tool.name == "get_element_by_id")
+        update = next(tool for tool in tools if tool.name == "update_element")
+
+        match = inspect.invoke({"id": "title", "page_slug": "about"})
+        update.invoke(
+            {
+                "page_slug": "about",
+                "id": "title",
+                "new_element": '<h1 id="title">About updated</h1>',
+            }
+        )
+
+        self.assertEqual(match["page_slug"], "about")
+        self.assertIn("About</h1>", match["element"])
+        self.assertIn("Home</h1>", working_pages[0])
+        self.assertIn("About updated</h1>", working_pages[1])
+
     async def test_editor_tool_commits_only_after_editor_qa_passes(self):
         state = {
             "brand_name": "Example",
@@ -61,10 +114,11 @@ class WebsiteEditorTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(agent_name, "website_editor_agent[attempt-1]")
             lookup = agent.tools[0].invoke({"id": "home_hero"})
             self.assertEqual(len(lookup["matches"]), 1)
+            self.assertEqual(lookup["matches"][0]["page_slug"], "home")
             self.assertIn("Old", lookup["matches"][0]["element"])
             agent.tools[2].invoke(
                 {
-                    "page_no": 1,
+                    "page_slug": "home",
                     "id": "home_hero",
                     "new_element": "<section><h1>New</h1></section>",
                 }
@@ -137,7 +191,7 @@ class WebsiteEditorTests(unittest.IsolatedAsyncioTestCase):
         async def fake_run_agent_call(agent, _payload, *, agent_name):
             agent.tools[2].invoke(
                 {
-                    "page_no": 1,
+                    "page_slug": "home",
                     "id": "home_hero",
                     "new_element": "<section><h1>Uncommitted</h1></section>",
                 }
@@ -205,7 +259,7 @@ class WebsiteEditorTests(unittest.IsolatedAsyncioTestCase):
             edit_attempts += 1
             agent.tools[2].invoke(
                 {
-                    "page_no": 1,
+                    "page_slug": "home",
                     "id": "home_hero",
                     "new_element": (
                         f"<section><h1>Attempt {edit_attempts}</h1></section>"

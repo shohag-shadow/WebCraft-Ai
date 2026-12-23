@@ -168,6 +168,31 @@ def get_element_by_id(pages: list[str], page_no: int, id: str) -> dict[str, obje
     }
 
 
+@tool("get_parent_element_by_id")
+def get_parent_element_by_id(
+    pages: list[str],
+    page_no: int,
+    id: str,
+) -> dict[str, object]:
+    """Return the direct parent element of an element found by HTML id or wireframe section_id."""
+    if not id.strip():
+        raise ValueError("id must not be empty.")
+    soup = BeautifulSoup(_get_page(pages, page_no), "html.parser")
+    element = _find_element(soup, id)
+    if element is None:
+        raise ValueError(f"No element with id '{id}' found on page {page_no}.")
+    parent = element.find_parent()
+    if not isinstance(parent, Tag):
+        raise ValueError(f"Element with id '{id}' has no parent element on page {page_no}.")
+    return {
+        "page_no": page_no,
+        "id": id,
+        "parent_tag": parent.name,
+        "parent_id": parent.get("id"),
+        "parent_element": str(parent),
+    }
+
+
 @tool("get_element_by_text")
 def get_element_by_text(pages: list[str], text: str) -> dict[str, object]:
     """Find the deepest elements containing this case-insensitive text on all pages."""
