@@ -19,17 +19,18 @@ logger = logging.getLogger(__name__)
 
 EDITOR_SYSTEM_PROMPT = """
 You are a careful website editor. Make only the changes requested by the user, using
-the supplied wireframe and design system as the source of truth. Use the HTML inspection
-tools before editing; use get_parent_element_by_id when parent context is helpful, and use
-update_element to replace a complete targeted element. Never invent business facts or
-change unrelated sections.
+the supplied wireframe and design system as the source of truth. Use the supplied selected
+element HTML when available; otherwise inspect the HTML before editing. Use
+get_parent_element_by_id when parent context is needed, and update_element to replace a
+complete targeted element. Never invent business facts or change unrelated sections.
 
-If a section_id was supplied, use that exact ID as the target. Otherwise search by the
-distinctive text or description in the request. Use the page_slug from the page context
-when selecting a page; never use positional page numbers. If the search finds multiple
-plausible elements, the target cannot be located, or you are unsure which element the
-user means, do not make any changes. Return status "needs_clarification" and ask one
-concise question requesting the section or element ID and page slug when needed.
+If an element_id or section_id was supplied, use that exact ID as the target. If a
+page_slug was supplied, only edit that page. Otherwise search by the distinctive text or
+description in the request. Use page_slug from the page context when selecting a page;
+never use positional page numbers. If the search finds multiple plausible elements, the
+target cannot be located, or you are unsure which element the user means, do not make any
+changes. Return status "needs_clarification" and ask one concise question requesting the
+element ID and page slug when needed.
 
 Use the wireframe section_id when replacing an entire section; keep its single outer
 <section> element and preserve useful existing classes, content, and structure that are
@@ -43,28 +44,23 @@ an update when you actually called update_element and changed the saved page con
 EDITOR_USER_PROMPT = """
 Brand: {brand_name}
 User request: {user_prompt}
-Optional target section_id: {section_id}
-
-Wireframe:
-{website_wireframe}
+Optional target element_id: {element_id}
+Optional target page_slug: {page_slug}
 
 Design system:
 {design_system}
 
-Shared components:
-{shared_components}
-
-Website content:
-{website_content}
-
-Pages and wireframe section IDs (use page_slug as the stable page selector):
+Available page slugs and wireframe section IDs:
 {page_context}
+
+Selected element HTML (if supplied, use this rather than making an extra lookup):
+{selected_target_html}
 
 Previous editor QA feedback (empty on first attempt):
 {qa_feedback}
 
-Use the tools to inspect and edit the existing website. The current HTML is available
-through the tools; do not recreate or return full pages in your response.
+Use supplied target markup when available and inspect only what is needed to locate or
+edit the target. Apply the smallest complete replacement; do not return full pages.
 """.strip()
 
 
@@ -79,8 +75,22 @@ class WebsiteEditorDecision(BaseModel):
 
 class WebsiteEditorInput(BaseModel):
     user_prompt: str = Field(..., min_length=1, max_length=8000)
+    element_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=512,
+        description="Optional exact HTML element ID selected by the user.",
+    )
+    page_slug: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=200,
+        description="Optional stable page slug of the selected element.",
+    )
     section_id: str | None = Field(
         default=None,
+        min_length=1,
+        max_length=512,
         description="Optional wireframe section_id identifying the target section.",
     )
 
@@ -114,7 +124,10 @@ class ElementUpdateInput(BaseModel):
     new_element: str = Field(..., min_length=1, description="Complete replacement element HTML.")
 
 
-def _build_editor_tools(state: Mapping[str, Any]):
+def _build_editor_tools(
+    state: Mapping[str, Any],
+    edit_log: list[dict[str, Any]] | None = None,
+):
     working_pages = list(state.get("pages") or [])
     page_specs = state.get("page_specs") or []
     if len(page_specs) != len(working_pages):
@@ -203,6 +216,9 @@ def _build_editor_tools(state: Mapping[str, Any]):
         page_index = page_indices_by_slug.get(page_slug)
         if page_index is None:
             raise ValueError(f"No page with slug '{page_slug}' exists in the editor state.")
+        previous = get_element_by_id_tool.invoke(
+            {"pages": working_pages, "page_no": page_index + 1, "id": id}
+        )
         result = update_element_tool.invoke(
             {
                 "pages": working_pages,
@@ -212,6 +228,15 @@ def _build_editor_tools(state: Mapping[str, Any]):
             }
         )
         working_pages[:] = result["pages"]
+        if edit_log is not None:
+            edit_log.append(
+                {
+                    "page_slug": page_slug,
+                    "id": id,
+                    "before_html": previous["element"],
+                    "after_html": result["updated_element"],
+                }
+            )
         return {
             "page_slug": page_slug,
             "id": id,
@@ -279,11 +304,26 @@ def _tool_message(runtime: ToolRuntime, result: BaseModel) -> Command:
 async def call_website_editor(
     runtime: ToolRuntime,
     user_prompt: str,
+    element_id: str | None = None,
+    page_slug: str | None = None,
     section_id: str | None = None,
 ) -> Command:
-    """Make a focused, tool-based edit to the saved website or ask for a target ID."""
+    """Apply a focused edit with local QA; a passing edit is saved directly to task state."""
     request = WebsiteEditorInput.model_validate(
-        {"user_prompt": user_prompt, "section_id": section_id}
+        {
+            "user_prompt": user_prompt,
+            "element_id": element_id,
+            "page_slug": page_slug,
+            "section_id": section_id,
+        }
+    )
+    selected_element_id = (
+        runtime.state.get("selected_element_id")
+        or request.element_id
+        or request.section_id
+    )
+    selected_page_slug = (
+        runtime.state.get("selected_page_slug") or request.page_slug
     )
     website = runtime.state.get("generated_website")
     if not isinstance(website, dict):
@@ -363,12 +403,48 @@ async def call_website_editor(
             }
         )
 
+    selected_target_html = ""
+    if selected_element_id and selected_page_slug:
+        selected_page_index = next(
+            (
+                index
+                for index, spec in enumerate(page_specs)
+                if spec["slug"] == selected_page_slug
+            ),
+            None,
+        )
+        if selected_page_index is not None:
+            try:
+                target = get_element_by_id_tool.invoke(
+                    {
+                        "pages": working_pages,
+                        "page_no": selected_page_index + 1,
+                        "id": selected_element_id,
+                    }
+                )
+                selected_target_html = str(target["element"])
+                if len(selected_target_html) > 6000:
+                    selected_target_html = (
+                        selected_target_html[:3000]
+                        + "\n<!-- truncated -->\n"
+                        + selected_target_html[-3000:]
+                    )
+            except ValueError as exc:
+                if not str(exc).startswith("No element with id"):
+                    raise
+                logger.info(
+                    "Selected editor target is missing from saved page: page=%s id=%s",
+                    selected_page_slug,
+                    selected_element_id,
+                )
+
     from graph.website_editor import build_website_editor_graph
 
     editor_result = await build_website_editor_graph().ainvoke(
         {
             "user_prompt": request.user_prompt,
-            "section_id": request.section_id,
+            "element_id": selected_element_id,
+            "page_slug": selected_page_slug,
             "brand_name": runtime.state.get("brand_name", ""),
             "website_wireframe": wireframe,
             "design_system": runtime.state.get("design_system") or {},
@@ -376,6 +452,7 @@ async def call_website_editor(
             "website_content": website_content,
             "page_specs": page_specs,
             "page_context": page_context,
+            "selected_target_html": selected_target_html,
             "pages": working_pages,
             "edit_attempts": 0,
             "touched_page_indices": [],
@@ -456,6 +533,18 @@ async def call_website_editor(
     return Command(
         update={
             "generated_website": updated_website,
+            "website_edit_undo": {
+                "pages": [
+                    {
+                        "page_index": page_no - 1,
+                        "page_slug": page_specs[page_no - 1]["slug"],
+                        "html": raw_pages[page_no - 1],
+                    }
+                    for page_no in changed_page_numbers
+                ],
+                "qa_report": dict(runtime.state.get("qa_report") or {}),
+                "qa_passed": bool(runtime.state.get("qa_passed", False)),
+            },
             "qa_report": updated_qa_report,
             "qa_passed": qa_passed,
             "messages": [

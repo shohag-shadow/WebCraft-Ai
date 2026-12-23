@@ -151,7 +151,7 @@ class WebsiteGeneratorToolInput(BaseModel):
 
 @tool("send_website_to_user")
 async def send_website_to_user(runtime: ToolRuntime) -> Command:
-    """Send the saved website pages to the user. The system delivers the page data."""
+    """Deliver pages after generation; focused editor changes update the preview automatically."""
     website = runtime.state.get("generated_website") or {}
     pages = website.get("pages") if isinstance(website, dict) else None
     if not isinstance(pages, list):

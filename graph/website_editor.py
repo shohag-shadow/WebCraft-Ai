@@ -7,7 +7,7 @@ from langchain.agents.middleware import ModelFallbackMiddleware
 from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 
-from agent.editor_qa import review_edited_page
+from agent.editor_qa import build_changed_element_context, review_edited_changes
 from agent.models import (
     better_api_key_middleware,
     better_model,
@@ -31,7 +31,8 @@ MAX_EDITOR_ATTEMPTS = 2
 
 class WebsiteEditorState(TypedDict, total=False):
     user_prompt: str
-    section_id: str | None
+    element_id: str | None
+    page_slug: str | None
     brand_name: str
     website_wireframe: dict[str, Any]
     design_system: dict[str, Any]
@@ -41,6 +42,7 @@ class WebsiteEditorState(TypedDict, total=False):
     page_context: list[dict[str, Any]]
     pages: list[str]
     decision: dict[str, Any]
+    edit_changes: list[dict[str, Any]]
     edit_attempts: int
     touched_page_indices: list[int]
     qa_attempts: int
@@ -52,7 +54,8 @@ class WebsiteEditorState(TypedDict, total=False):
 async def editor_agent_node(state: WebsiteEditorState) -> dict[str, Any]:
     """Run one structured editing attempt against isolated working page copies."""
     pages_before = list(state.get("pages") or [])
-    editor_tools, working_pages = _build_editor_tools(state)
+    edit_changes = list(state.get("edit_changes") or [])
+    editor_tools, working_pages = _build_editor_tools(state, edit_log=edit_changes)
     editor_agent = create_agent(
         model=better_model,
         system_prompt=EDITOR_SYSTEM_PROMPT,
@@ -64,15 +67,22 @@ async def editor_agent_node(state: WebsiteEditorState) -> dict[str, Any]:
         ],
     )
     attempt = int(state.get("edit_attempts", 0) or 0) + 1
+    page_context = state.get("page_context") or []
+    selected_page_slug = state.get("page_slug")
+    if selected_page_slug:
+        page_context = [
+            page
+            for page in page_context
+            if page.get("page_slug") == selected_page_slug
+        ]
     prompt = EDITOR_USER_PROMPT.format(
         brand_name=state.get("brand_name", ""),
         user_prompt=state.get("user_prompt", ""),
-        section_id=state.get("section_id") or "not provided",
-        website_wireframe=json.dumps(state.get("website_wireframe") or {}, default=str),
+        element_id=state.get("element_id") or "not provided",
+        page_slug=selected_page_slug or "not provided",
         design_system=json.dumps(state.get("design_system") or {}, default=str),
-        shared_components=json.dumps(state.get("shared_components") or {}, default=str),
-        website_content=json.dumps(state.get("website_content") or {}, default=str),
-        page_context=json.dumps(state.get("page_context") or [], default=str),
+        page_context=json.dumps(page_context, default=str),
+        selected_target_html=state.get("selected_target_html") or "not provided",
         qa_feedback=json.dumps(state.get("qa_report") or {}, default=str),
     )
     result = await run_agent_call(
@@ -116,6 +126,7 @@ async def editor_agent_node(state: WebsiteEditorState) -> dict[str, Any]:
     return {
         "pages": working_pages,
         "decision": decision.model_dump(),
+        "edit_changes": edit_changes,
         "edit_attempts": attempt,
         "touched_page_indices": sorted(touched),
     }
@@ -129,6 +140,7 @@ async def editor_qa_node(state: WebsiteEditorState) -> dict[str, Any]:
     touched = state.get("touched_page_indices") or []
     page_reports: dict[str, Any] = {}
     errors: list[dict[str, Any]] = []
+    structure_reports: dict[int, dict[str, Any]] = {}
 
     writer(
         {
@@ -139,63 +151,82 @@ async def editor_qa_node(state: WebsiteEditorState) -> dict[str, Any]:
     )
     for index in touched:
         spec = page_specs[index]
-        blueprint = spec["blueprint"]
         html, structure_report = ensure_wireframe_section_ids(
             pages[index],
-            blueprint,
+            spec["blueprint"],
         )
         pages[index] = html
-        if structure_report["passed"]:
-            report = await review_edited_page(
-                user_prompt=state.get("user_prompt", ""),
-                editor_summary=str((state.get("decision") or {}).get("summary", "")),
-                all_pages=spec["all_pages"],
-                page_name=spec["page_name"],
-                page_slug=spec["slug"],
-                page_file_name=spec["file_name"],
-                page_wireframe=blueprint,
-                design_system=state.get("design_system") or {},
-                shared_components=state.get("shared_components") or {},
-                page_content=spec["copy"],
-                page_html=html,
-            )
-        else:
-            report = {
-                "passed": False,
-                "score": 0,
-                "summary": "The edit did not preserve the page's wireframe section structure.",
-                "errors": [
-                    {
-                        "severity": "major",
-                        "location": "wireframe section structure",
-                        "description": message,
-                        "fix_instruction": (
-                            "Restore one top-level <section> inside <main> for each "
-                            "wireframe section, in wireframe order."
-                        ),
-                    }
-                    for message in structure_report["errors"]
-                ],
-            }
-        report["section_id_qa"] = structure_report
-        page_reports[spec["slug"]] = report
+        structure_reports[index] = structure_report
         errors.extend(
-            {"page": spec["slug"], **error}
-            for error in report.get("errors", [])
-            if isinstance(error, dict)
+            {
+                "page": spec["slug"],
+                "severity": "major",
+                "location": "wireframe section structure",
+                "description": message,
+                "fix_instruction": (
+                    "Restore one top-level <section> inside <main> for each "
+                    "wireframe section, in wireframe order."
+                ),
+            }
+            for message in structure_report.get("errors", [])
         )
 
-    passed = bool(touched) and all(
-        bool(report.get("passed")) for report in page_reports.values()
+    reviewer_report: dict[str, Any] = {
+        "passed": False,
+        "score": 0,
+        "errors": [],
+        "summary": "Structural QA failed for one or more changed pages.",
+    }
+    if all(report.get("passed") for report in structure_reports.values()):
+        page_html_by_slug = {
+            page_specs[index]["slug"]: pages[index]
+            for index in touched
+        }
+        changed_elements = build_changed_element_context(
+            page_html_by_slug=page_html_by_slug,
+            edits=state.get("edit_changes") or [],
+        )
+        reviewer_report = await review_edited_changes(
+            user_prompt=state.get("user_prompt", ""),
+            editor_summary=str((state.get("decision") or {}).get("summary", "")),
+            changed_elements=changed_elements,
+        )
+        errors.extend(
+            {
+                "page": issue.get("page_slug") or "edited element",
+                **issue,
+            }
+            for issue in reviewer_report.get("errors", [])
+            if isinstance(issue, dict)
+        )
+
+    passed = (
+        bool(touched)
+        and all(report.get("passed") for report in structure_reports.values())
+        and bool(reviewer_report.get("passed"))
     )
+    for index in touched:
+        spec = page_specs[index]
+        page_reports[spec["slug"]] = {
+            "passed": bool(structure_reports[index].get("passed"))
+            and bool(reviewer_report.get("passed")),
+            "summary": reviewer_report.get("summary"),
+            "errors": reviewer_report.get("errors", []),
+            "section_id_qa": structure_reports[index],
+        }
     qa_report = {
         "passed": passed,
         "pages": page_reports,
         "errors": errors,
+        "edit_review": reviewer_report,
         "summary": (
-            "Editor QA passed for all changed pages."
+            "Focused editor QA passed for all changed elements."
             if passed
-            else "Editor QA found issues in the requested edit."
+            else (
+                "The changed elements failed focused editor QA."
+                if all(report.get("passed") for report in structure_reports.values())
+                else "The edit did not preserve the wireframe section structure."
+            )
         ),
     }
     attempt = int(state.get("qa_attempts", 0) or 0) + 1

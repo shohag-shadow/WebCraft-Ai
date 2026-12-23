@@ -6,7 +6,7 @@ from typing import Annotated, Any, Optional
 
 from celery.result import AsyncResult
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from api.routers.auth import get_current_user
 from logging_config import log_context
@@ -41,6 +41,16 @@ class CreateTaskRequest(BaseModel):
 
 class ContinueTaskRequest(BaseModel):
     message: str = Field(..., min_length=1, description="Follow-up feedback or message for the workflow.")
+    selected_element_id: Optional[str] = Field(default=None, min_length=1, max_length=512)
+    selected_page_slug: Optional[str] = Field(default=None, min_length=1, max_length=200)
+
+    @model_validator(mode="after")
+    def validate_selected_element(self):
+        if bool(self.selected_element_id) != bool(self.selected_page_slug):
+            raise ValueError(
+                "selected_element_id and selected_page_slug must be provided together."
+            )
+        return self
 
 
 class QuestionAnswer(BaseModel):
@@ -147,6 +157,8 @@ async def _dispatch_job(
     business_niche: str = "",
     user_prompt: str = "",
     chat_message: Optional[str] = None,
+    selected_element_id: Optional[str] = None,
+    selected_page_slug: Optional[str] = None,
 ) -> str:
     job_id = uuid.uuid4().hex
     record_chat = bool(chat_message and chat_message.strip())
@@ -157,6 +169,9 @@ async def _dispatch_job(
                 "content": chat_message.strip(),
                 "created_at": datetime.now(timezone.utc).timestamp(),
             }
+            if selected_element_id and selected_page_slug:
+                payload["selected_element_id"] = selected_element_id
+                payload["selected_page_slug"] = selected_page_slug
             key = messages_key(task_id)
             await redis_client.rpush(key, json.dumps(payload))  # type: ignore[misc]
             await redis_client.expire(key, TASK_TTL_SECONDS)  # type: ignore[misc]
@@ -178,6 +193,8 @@ async def _dispatch_job(
                     "business_niche": business_niche,
                     "user_prompt": user_prompt,
                     "record_chat": record_chat,
+                    "selected_element_id": selected_element_id,
+                    "selected_page_slug": selected_page_slug,
                 },
                 task_id=job_id,
             )
@@ -330,6 +347,8 @@ async def send_task_message(
             business_niche=str(meta.get("business_type", "")),
             user_prompt=str(meta.get("description", "")),
             chat_message=payload.message,
+            selected_element_id=payload.selected_element_id,
+            selected_page_slug=payload.selected_page_slug,
         )
         logger.info("Follow-up message dispatched: job=%s", job_id)
     return TaskDispatchedResponse(task_id=task_id, job_id=job_id, status="queued")

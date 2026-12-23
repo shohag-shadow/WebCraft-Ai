@@ -11,11 +11,56 @@ logger = logging.getLogger(__name__)
 
 @tool("undo_website_edit")
 def undo_website_edit(runtime: ToolRuntime) -> Command:
-    """Revert the most recent successfully QA-checked focused website edit."""
+    """Revert the most recent saved website change or regeneration."""
     undo = runtime.state.get("website_edit_undo")
     website = runtime.state.get("generated_website")
     if not isinstance(undo, dict) or not isinstance(website, dict):
-        return _undo_unavailable(runtime, "There is no saved website edit to undo.")
+        return _undo_unavailable(runtime, "There is no saved website change to undo.")
+
+    if undo.get("kind") == "website_snapshot":
+        previous_website = undo.get("generated_website")
+        previous_pages = (
+            previous_website.get("pages")
+            if isinstance(previous_website, dict)
+            else None
+        )
+        previous_html = (
+            previous_website.get("html")
+            if isinstance(previous_website, dict)
+            else None
+        )
+        has_previous_pages = (
+            isinstance(previous_pages, list)
+            and bool(previous_pages)
+            and all(isinstance(page, str) for page in previous_pages)
+        )
+        has_previous_html = (
+            isinstance(previous_html, str) and bool(previous_html.strip())
+        )
+        if not isinstance(previous_website, dict) or not (
+            has_previous_pages or has_previous_html
+        ):
+            return _undo_unavailable(
+                runtime,
+                "The saved website snapshot is invalid and cannot be restored.",
+            )
+
+        summary = "Reverted the most recent website regeneration."
+        logger.info(summary)
+        return Command(
+            update={
+                "generated_website": dict(previous_website),
+                "qa_report": dict(undo.get("qa_report") or {}),
+                "qa_passed": bool(undo.get("qa_passed", False)),
+                "website_edit_undo": None,
+                "messages": [
+                    ToolMessage(
+                        content=json.dumps({"status": "undone", "summary": summary}),
+                        tool_call_id=runtime.tool_call_id,
+                    )
+                ],
+            }
+        )
 
     pages = website.get("pages")
     undo_pages = undo.get("pages")

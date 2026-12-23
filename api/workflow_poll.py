@@ -3,7 +3,7 @@ import logging
 from typing import Any, Literal, Optional
 
 import redis.asyncio as aioredis
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from settings import celery_settings
 
@@ -92,10 +92,19 @@ class TaskBusiness(BaseModel):
     description: str = ""
 
 
+class StructuredManagerResponse(BaseModel):
+    intent: Literal["answer", "website_updated", "pick_element"]
+    message: str
+
+
 class ChatMessage(BaseModel):
     role: Literal["user", "assistant"]
     content: str
     created_at: Optional[float] = None
+    action: Optional[Literal["pick_element"]] = None
+    manager_response: Optional[StructuredManagerResponse] = None
+    selected_element_id: Optional[str] = None
+    selected_page_slug: Optional[str] = None
 
 
 class TaskPollResponse(BaseModel):
@@ -151,11 +160,36 @@ async def load_chat_messages(task_id: str) -> list[ChatMessage]:
             logger.warning("Skipping invalid chat message: role=%r", role)
             continue
         created = item.get("created_at")
+        raw_manager_response = item.get("manager_response")
+        manager_response = None
+        if isinstance(raw_manager_response, dict):
+            try:
+                manager_response = StructuredManagerResponse.model_validate(
+                    raw_manager_response
+                )
+            except ValidationError:
+                logger.warning("Ignoring invalid structured manager response in chat")
         messages.append(
             ChatMessage(
                 role=role,
                 content=content,
                 created_at=float(created) if isinstance(created, (int, float)) else None,
+                action=(
+                    item.get("action")
+                    if item.get("action") in {"pick_element"}
+                    else None
+                ),
+                manager_response=manager_response,
+                selected_element_id=(
+                    item.get("selected_element_id")
+                    if isinstance(item.get("selected_element_id"), str)
+                    else None
+                ),
+                selected_page_slug=(
+                    item.get("selected_page_slug")
+                    if isinstance(item.get("selected_page_slug"), str)
+                    else None
+                ),
             )
         )
     return messages

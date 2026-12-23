@@ -1,3 +1,4 @@
+from copy import deepcopy
 import json
 import logging
 import operator
@@ -90,6 +91,9 @@ class ManagerState(AgentState):
     brand_name: str
     user_prompt: str
     business_niche: str
+    selected_element_id: str | None
+    selected_page_slug: str | None
+    website_edit_undo: dict[str, Any] | None
 
     # Analysis Graph Outputs
     industry_characteristics: list[str]
@@ -117,6 +121,17 @@ class ManagerState(AgentState):
     qa_report: dict[str, Any]
     qa_passed: bool
     qa_attempts: int
+
+
+class ManagerReply(BaseModel):
+    intent: Literal["answer", "website_updated", "pick_element"] = Field(
+        ...,
+        description=(
+            "Use answer for questions/general replies, website_updated after a saved edit "
+            "or undo, or pick_element when the user must select an element in the preview."
+        ),
+    )
+    message: str = Field(..., min_length=1, description="Concise user-facing response.")
 
 
 class AnalysisState(TypedDict):
@@ -497,10 +512,20 @@ async def invoke_execution_graph_from_node(
         "Do not ask for the page HTML. Call `send_website_to_user` to send the saved pages "
         "to the user; the system handles the delivery."
     )
+    previous_website = current_state.get("generated_website")
+    undo_snapshot = None
+    if isinstance(previous_website, dict) and previous_website:
+        undo_snapshot = {
+            "kind": "website_snapshot",
+            "generated_website": deepcopy(previous_website),
+            "qa_report": deepcopy(current_state.get("qa_report") or {}),
+            "qa_passed": bool(current_state.get("qa_passed", False)),
+        }
 
     return Command(
         update={
             **complete_output.model_dump(),
+            "website_edit_undo": undo_snapshot,
             "messages": [
                 ToolMessage(
                     content=json.dumps(summary_payload, default=str) + escalation_note + delivery_note,

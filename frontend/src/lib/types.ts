@@ -85,6 +85,13 @@ export type ChatMessage = {
   role: "user" | "assistant";
   content: string;
   created_at?: number | null;
+  action?: "pick_element" | null;
+  manager_response?: {
+    intent: "answer" | "website_updated" | "pick_element";
+    message: string;
+  } | null;
+  selected_element_id?: string | null;
+  selected_page_slug?: string | null;
 };
 
 export type TaskPoll = {

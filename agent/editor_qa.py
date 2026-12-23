@@ -1,6 +1,7 @@
 import json
 from typing import Any
 
+from bs4 import BeautifulSoup, Tag
 from langchain.agents import create_agent
 from langchain.agents.middleware import ModelFallbackMiddleware
 from pydantic import BaseModel, Field
@@ -15,14 +16,15 @@ from agent.models import (
 from agent.runtime import run_agent_call
 
 EDITOR_QA_SYSTEM_PROMPT = """
-Review only the requested edit to this existing static website page. Confirm that the
-requested change is present, the correct wireframe section was edited, unrelated structure
-and content were preserved, and the result remains consistent with the wireframe and design
-system. Check responsive layout, semantic accessibility, and valid section IDs.
+Review only the provided element changes and their nearby ancestor/sibling layout context.
+Confirm the requested change is present, the target remains correctly identified, and the
+local structure is unlikely to break the surrounding layout. Do not review the whole page
+or unrelated site content. Ignore unrelated pre-existing issues.
 
 Reject scripts, forms, data-sending behavior, backend features, and external assets other
-than allowed Picsum images. Report concrete defects with actionable repair instructions.
-Pass only when the requested edit is correctly applied and introduces no blocking issue.
+than allowed Picsum images when they appear in the changed markup. Report concrete defects
+with actionable repair instructions. Pass when the requested local change is correct and
+the changed element and its immediate layout context have no blocking issue.
 """.strip()
 
 EDITOR_QA_USER_PROMPT = """
@@ -32,33 +34,15 @@ User request:
 Editor summary:
 {editor_summary}
 
-Page:
-- Name: {page_name}
-- Slug: {page_slug}
-- File: {page_file_name}
-
-All pages:
-{all_pages}
-
-Wireframe:
-{page_wireframe}
-
-Design system:
-{design_system}
-
-Shared components:
-{shared_components}
-
-Page content:
-{page_content}
-
-Edited HTML:
-{page_html}
+Changed elements, before/after markup, and nearby layout context:
+{changed_elements}
 """.strip()
 
 
 class EditorQaIssue(BaseModel):
     severity: str = Field(..., description="critical, major, or minor.")
+    page_slug: str | None = None
+    element_id: str | None = None
     location: str
     description: str
     fix_instruction: str
@@ -86,36 +70,127 @@ editor_qa_agent = create_agent(
 )
 
 
-async def review_edited_page(
+def _limited_html(html: str, limit: int = 4000) -> str:
+    if len(html) <= limit:
+        return html
+    half = limit // 2
+    return f"{html[:half]}\n<!-- truncated -->\n{html[-half:]}"
+
+
+def _parent_layout_context(
+    parent: Tag,
+    child: Tag,
+    *,
+    include_siblings: bool,
+) -> dict[str, Any]:
+    children = [child for child in parent.children if isinstance(child, Tag)]
+    target_index = next(
+        (index for index, candidate in enumerate(children) if candidate is child),
+        None,
+    )
+    if not include_siblings:
+        relevant_children: list[Tag] = []
+    elif target_index is None:
+        relevant_children = children[:5]
+    else:
+        relevant_children = children[max(0, target_index - 2) : target_index + 3]
+    return {
+        "parent": {
+            "tag": parent.name,
+            "id": parent.get("id"),
+            "classes": parent.get("class", []),
+            "style": str(parent.get("style", ""))[:300],
+        },
+        "target_position": (
+            f"{target_index + 1} of {len(children)} direct children"
+            if target_index is not None
+            else None
+        ),
+        "nearby_children": [
+            {
+                "tag": sibling.name,
+                "id": sibling.get("id"),
+                "classes": sibling.get("class", []),
+                "text": " ".join(sibling.stripped_strings)[:100],
+            }
+            for sibling in relevant_children
+        ],
+    }
+
+
+def _layout_context(target: Tag) -> dict[str, Any]:
+    contexts: list[dict[str, Any]] = []
+    current = target
+    for _ in range(3):
+        parent = current.parent
+        if not isinstance(parent, Tag):
+            break
+        contexts.append(
+            _parent_layout_context(
+                parent,
+                current,
+                include_siblings=not contexts,
+            )
+        )
+        current = parent
+    if contexts:
+        return {**contexts[0], "higher_ancestors": contexts[1:]}
+    return {"parent": {}, "higher_ancestors": []}
+
+
+def build_changed_element_context(
+    *,
+    page_html_by_slug: dict[str, str],
+    edits: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Build bounded before/after and local layout context for edited elements only."""
+    consolidated: dict[tuple[str, str], dict[str, Any]] = {}
+    for edit in edits:
+        key = (str(edit["page_slug"]), str(edit["id"]))
+        current = consolidated.get(key)
+        if current is None:
+            consolidated[key] = {
+                "page_slug": key[0],
+                "element_id": key[1],
+                "before_html": str(edit.get("before_html", "")),
+                "after_html": str(edit.get("after_html", "")),
+            }
+        else:
+            current["after_html"] = str(edit.get("after_html", ""))
+
+    contexts: list[dict[str, Any]] = []
+    for (page_slug, element_id), edit in consolidated.items():
+        html = page_html_by_slug.get(page_slug, "")
+        soup = BeautifulSoup(html, "html.parser")
+        target = soup.find(id=element_id)
+        if not isinstance(target, Tag):
+            target = soup.find(attrs={"data-wireframe-section-id": element_id})
+        context = {
+            **edit,
+            "before_html": _limited_html(edit["before_html"]),
+            "after_html": _limited_html(edit["after_html"]),
+        }
+        if isinstance(target, Tag) and isinstance(target.parent, Tag):
+            context["after_html"] = _limited_html(str(target))
+            context["layout_context"] = _layout_context(target)
+        contexts.append(context)
+    return contexts
+
+
+async def review_edited_changes(
     *,
     user_prompt: str,
     editor_summary: str,
-    all_pages: list[dict[str, Any]],
-    page_name: str,
-    page_slug: str,
-    page_file_name: str,
-    page_wireframe: dict[str, Any],
-    design_system: dict[str, Any],
-    shared_components: dict[str, Any],
-    page_content: dict[str, Any],
-    page_html: str,
+    changed_elements: list[dict[str, Any]],
 ) -> dict[str, Any]:
     prompt = EDITOR_QA_USER_PROMPT.format(
         user_prompt=user_prompt,
         editor_summary=editor_summary,
-        all_pages=json.dumps(all_pages),
-        page_name=page_name,
-        page_slug=page_slug,
-        page_file_name=page_file_name,
-        page_wireframe=json.dumps(page_wireframe),
-        design_system=json.dumps(design_system),
-        shared_components=json.dumps(shared_components),
-        page_content=json.dumps(page_content),
-        page_html=page_html,
+        changed_elements=json.dumps(changed_elements, ensure_ascii=False),
     )
     result = await run_agent_call(
         editor_qa_agent,
         {"messages": [{"role": "user", "content": prompt}]},
-        agent_name=f"website_editor_qa_agent[{page_slug}]",
+        agent_name="website_editor_qa_agent",
     )
     return result["structured_response"].qa_report.model_dump()

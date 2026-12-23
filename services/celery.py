@@ -84,12 +84,19 @@ def messages_key(task_id: str) -> str:
     return f"workflow:messages:{task_id}"
 
 
-def append_chat_message(task_id: str, role: str, content: str) -> None:
+def append_chat_message(
+    task_id: str,
+    role: str,
+    content: str,
+    metadata: dict[str, Any] | None = None,
+) -> None:
     """Store one chat message for the task's site workspace conversation."""
     if not content or not content.strip():
         return
     key = messages_key(task_id)
     payload = {"role": role, "content": content.strip(), "created_at": time.time()}
+    if metadata:
+        payload.update(metadata)
     redis_client.rpush(key, json.dumps(payload, default=str))
     redis_client.expire(key, EVENT_TTL_SECONDS)
     logger.info("Chat message stored: role=%s chars=%d", role, len(payload["content"]))
@@ -137,6 +144,21 @@ def _normalize_content(content: Any) -> str:
     return str(content)
 
 
+def _structured_manager_response(state: dict[str, Any]) -> dict[str, str] | None:
+    response = state.get("structured_response")
+    if hasattr(response, "model_dump"):
+        response = response.model_dump()
+    if not isinstance(response, dict):
+        return None
+    intent = response.get("intent")
+    message = response.get("message")
+    if intent not in {"answer", "website_updated", "pick_element"}:
+        return None
+    if not isinstance(message, str) or not message.strip():
+        return None
+    return {"intent": intent, "message": message.strip()}
+
+
 def _manager_state_is_finished(values: dict[str, Any]) -> bool:
     """True only when the manager ended with a final assistant reply."""
     messages = values.get("messages") or []
@@ -155,7 +177,82 @@ def _manager_state_is_finished(values: dict[str, Any]) -> bool:
         return False
     if tool_calls:
         return False
-    return bool(_normalize_content(content).strip())
+    return bool(
+        _structured_manager_response(values)
+        or _normalize_content(content).strip()
+    )
+
+
+def _latest_editor_result(state: dict[str, Any]) -> dict[str, Any] | None:
+    messages = state.get("messages") or []
+    latest_user_index = next(
+        (
+            index
+            for index in range(len(messages) - 1, -1, -1)
+            if (
+                getattr(messages[index], "type", None) in {"human", "user"}
+                or (
+                    isinstance(messages[index], dict)
+                    and (
+                        messages[index].get("type") in {"human", "user"}
+                        or messages[index].get("role") == "user"
+                    )
+                )
+            )
+        ),
+        -1,
+    )
+    for message in reversed(messages[latest_user_index + 1 :]):
+        message_type = (
+            (message.get("type") or message.get("role"))
+            if isinstance(message, dict)
+            else getattr(message, "type", None)
+        )
+        if message_type != "tool":
+            continue
+        message_name = (
+            message.get("name") if isinstance(message, dict) else getattr(message, "name", None)
+        )
+        if message_name not in (None, "call_website_editor", "undo_website_edit"):
+            continue
+        content = (
+            message.get("content")
+            if isinstance(message, dict)
+            else getattr(message, "content", None)
+        )
+        try:
+            result = json.loads(_normalize_content(content))
+        except (TypeError, ValueError):
+            continue
+        if isinstance(result, dict) and isinstance(result.get("status"), str):
+            return result
+    return None
+
+
+def _assistant_chat_metadata(state: dict[str, Any]) -> dict[str, Any]:
+    """Persist the structured manager reply and expose its picker action to chat."""
+    manager_response = _structured_manager_response(state)
+    editor_result = _latest_editor_result(state)
+    editor_status = editor_result.get("status") if editor_result else None
+    requests_pick = (
+        editor_status == "needs_clarification"
+        and isinstance(editor_result.get("clarification_question"), str)
+        and bool(editor_result["clarification_question"].strip())
+    ) if editor_result else False
+    if manager_response:
+        if requests_pick:
+            manager_response["intent"] = "pick_element"
+        elif editor_status in {"updated", "undone"}:
+            manager_response["intent"] = "website_updated"
+        elif editor_status in {"no_change", "qa_failed"}:
+            manager_response["intent"] = "answer"
+        metadata: dict[str, Any] = {"manager_response": manager_response}
+        if manager_response["intent"] == "pick_element":
+            metadata["action"] = "pick_element"
+        return metadata
+    if requests_pick:
+        return {"action": "pick_element"}
+    return {}
 
 
 async def _execute_manager_stream(
@@ -167,14 +264,24 @@ async def _execute_manager_stream(
     business_niche: str = "",
     user_prompt: str = "",
     record_chat: bool = False,
+    selected_element_id: str | None = None,
+    selected_page_slug: str | None = None,
     is_retry: bool = False,
 ) -> dict[str, Any]:
     global _checkpointer_initialized
 
     job_id = getattr(task_instance.request, "id", None)
     config: Any = {"configurable": {"thread_id": task_id}}
+    manager_user_message = user_message
+    if selected_element_id and selected_page_slug:
+        manager_user_message += (
+            "\n\n[The user selected an element in the website preview. For an edit, "
+            "use the selected element and page from manager state as the exact target.]"
+        )
     inputs: dict[str, Any] = {
-        "messages": [{"role": "user", "content": user_message}],
+        "messages": [{"role": "user", "content": manager_user_message}],
+        "selected_element_id": selected_element_id,
+        "selected_page_slug": selected_page_slug,
     }
     if is_first_turn:
         inputs["brand_guideline_approved"] = False
@@ -271,7 +378,11 @@ async def _execute_manager_stream(
         raise
 
     messages = final_state.get("messages", [])
-    final_reply = _normalize_content(messages[-1].content) if messages else ""
+    manager_response = _structured_manager_response(final_state)
+    if manager_response:
+        final_reply = manager_response["message"]
+    else:
+        final_reply = _normalize_content(messages[-1].content) if messages else ""
 
     snapshot = {
         "reply": final_reply,
@@ -297,7 +408,12 @@ async def _execute_manager_stream(
     )
 
     if record_chat and final_reply:
-        append_chat_message(task_id, "assistant", final_reply)
+        append_chat_message(
+            task_id,
+            "assistant",
+            final_reply,
+            metadata=_assistant_chat_metadata(final_state),
+        )
 
     website = snapshot.get("generated_website") or {}
     html = website.get("html") if isinstance(website, dict) else None
@@ -394,6 +510,8 @@ def run_brand_manager_task(
     business_niche: str = "",
     user_prompt: str = "",
     record_chat: bool = False,
+    selected_element_id: str | None = None,
+    selected_page_slug: str | None = None,
 ) -> dict[str, Any]:
     job_id = self.request.id
     with log_context(task_id=task_id, job_id=job_id):
@@ -417,6 +535,8 @@ def run_brand_manager_task(
                     business_niche=business_niche,
                     user_prompt=user_prompt,
                     record_chat=record_chat,
+                    selected_element_id=selected_element_id,
+                    selected_page_slug=selected_page_slug,
                     is_retry=self.request.retries > 0,
                 )
             )
@@ -487,6 +607,8 @@ def run_brand_manager_task(
                     business_niche,
                     user_prompt,
                     record_chat,
+                    selected_element_id,
+                    selected_page_slug,
                 ],
                 trace=trace,
             )
