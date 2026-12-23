@@ -30,6 +30,8 @@ services:
         sync: false
       - key: API_KEY
         sync: false
+      - key: BASE_URL
+        sync: false
       - key: API_KEYS_LIST
         sync: false
       - key: FALLBACK_1_MODEL_PROVIDER
@@ -38,17 +40,23 @@ services:
         sync: false
       - key: FALLBACK_1_API_KEY
         sync: false
+      - key: FALLBACK_1_BASE_URL
+        sync: false
       - key: FALLBACK_2_MODEL_PROVIDER
         value: openai
       - key: FALLBACK_2_MODEL_NAME
         sync: false
       - key: FALLBACK_2_API_KEY
         sync: false
+      - key: FALLBACK_2_BASE_URL
+        sync: false
       - key: BETTER_MODEL_PROVIDER
         value: openai
       - key: BETTER_MODEL_NAME
         sync: false
       - key: BETTER_MODEL_API_KEY
+        sync: false
+      - key: BETTER_MODEL_BASE_URL
         sync: false
       - key: CELERY_MAX_RETRIES
         value: "3"
