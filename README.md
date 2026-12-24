@@ -178,8 +178,8 @@ Per-agent output-token caps and hard agent-call timeouts are defined in `agent/l
 The manager has a 12,000-token output cap, a 300-second limit for each model request, and
 a separate 30-minute workflow-attempt deadline. Each agent's model requests wait for the
 full agent timeout, including fallback models and API-key-rotated models. The website
-generator is the exception: each model request has a 90-second limit, and the full agent
-call has a 180-second limit. Celery retries start another bounded attempt.
+generator and QA reviewer each get 300 seconds per model request and per agent call.
+Celery retries start another bounded attempt.
 
 ### 5. Start the Celery worker
 

@@ -25,7 +25,7 @@ AGENT_LIMITS: dict[str, AgentLimits] = {
     "content_agent": AgentLimits(4_000, 300),
     "shared_components_agent": AgentLimits(5_000, 300),
     "shared_qa_agent": AgentLimits(2_000, 210),
-    "website_generator_agent": AgentLimits(16_000, 180, 90),
+    "website_generator_agent": AgentLimits(16_000, 300, 300),
     "qa_agent": AgentLimits(3_000, 300),
     "website_editor_agent": AgentLimits(6_000, 600),
     "website_editor_qa_agent": AgentLimits(2_000, 210),
