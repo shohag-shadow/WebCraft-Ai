@@ -25,6 +25,7 @@ class PagePipelineState(TypedDict, total=False):
     # Page inputs (from the execution graph Send payload)
     brand_name: str
     user_prompt: str
+    brand_guideline: dict[str, Any]
     design_system: dict[str, Any]
     shared_components: dict[str, Any]
     all_pages: list[dict[str, Any]]
@@ -97,6 +98,7 @@ async def page_generate_node(state: PagePipelineState) -> dict[str, Any]:
         html = await generate_page_html(
             brand_name=state.get("brand_name", ""),
             user_prompt=state.get("user_prompt", ""),
+            brand_guideline=state.get("brand_guideline", {}),
             design_system=state.get("design_system", {}),
             shared_components=state.get("shared_components", {}),
             all_pages=state.get("all_pages", []),

@@ -15,6 +15,29 @@ def _named_node(name, function):
 
 
 class GenerationHelpersTests(unittest.TestCase):
+    def test_page_generation_dispatch_includes_brand_but_not_raw_seo_analysis(self):
+        state = {
+            "brand_name": "Demo",
+            "brand_guideline": {"visual_style_guidelines": ["Use warm colors"]},
+            "seo_analysis": {"primary_keywords": ["local bakery"]},
+            "website_wireframe": {
+                "pages": [
+                    {"page_name": "Home", "slug": "home", "sections": []},
+                    {"page_name": "About", "slug": "about", "sections": []},
+                ]
+            },
+            "website_content": {"pages": []},
+        }
+
+        sends = _dispatch_page_sends(state)
+
+        self.assertEqual(len(sends), 2)
+        self.assertEqual(
+            sends[0].arg["brand_guideline"],
+            state["brand_guideline"],
+        )
+        self.assertNotIn("seo_analysis", sends[0].arg)
+
     def test_fake_image_urls_are_stable_and_derived_from_names(self):
         image = ImageInfo(name="TR 0001 / Hero", alt="A warm cafe interior")
 

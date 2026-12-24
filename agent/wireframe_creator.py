@@ -21,21 +21,31 @@ from agent.runtime import run_agent_call
 from agent.schemas import invoke_execution_graph_from_node
 
 SYSTEM_PROMPT = """
-Plan a useful static site with 2-3 distinct pages. Put Home first unless the user requests
-a different page order. Within the supported 2-3 page range, preserve requested page names,
-order, and purposes. Treat the user's requested section structure as a requirement:
-preserve section names, counts, order, types, hierarchy, and content slots instead of
-replacing them with a generic template. The 2-4 section range (home 3-4) is a default
-only when the user has not specified a structure; never truncate a requested structure
-to fit that default. Give every section a unique id, order, type, and brief content-slot
-list, and use lowercase slugs. Do not write final copy, invent business facts, or add
-backend-dependent features. Preserve existing structure when editing.
+Plan a useful, modern static site with 2-3 distinct pages. Put Home first unless the user
+requests a different page order. Within the supported 2-3 page range, preserve requested
+page names, order, and purposes. Prioritize the user's explicit requirements, audience,
+and approved brand guideline when planning the page structure. Use SEO keywords and page
+suggestions only as planning signals for relevant page goals, sections, and content slots;
+do not write keyword copy, SEO metadata, or otherwise generate SEO content. The content
+agent is responsible for writing the page copy and metadata. Keep the structure focused:
+include the sections needed to meet the request, but do not add generic or redundant ones.
+
+Treat the user's requested section structure as a requirement: preserve section names,
+counts, order, types, hierarchy, and content slots instead of replacing them with a
+generic template. The 2-4 section range (home 3-4) is a default only when the user has
+not specified a structure; never truncate a requested structure to fit that default.
+Give every section a unique id, order, type, and brief content-slot list, and use lowercase
+slugs. Do not write final copy, invent business facts, or add backend-dependent features.
+Preserve existing structure when editing unless the user asks to change it.
 """.strip()
 
 USER_PROMPT_TEMPLATE = PromptTemplate.from_template("""
 Brand name: {brand_name}
 User Prompt: {user_prompt}
 Business niche: {business_niche}
+
+Approved Brand Guideline:
+{brand_guideline}
 
 SEO keywords:
 {seo_keywords}
@@ -90,6 +100,7 @@ class WireframeNodeInput(BaseModel):
     brand_name: str = Field(..., min_length=1)
     user_prompt: str = Field(..., min_length=1)
     business_niche: str = Field(..., min_length=1)
+    brand_guideline: dict[str, Any] = Field(default_factory=dict)
     seo_analysis: dict[str, Any] = Field(default_factory=dict)
     website_wireframe: dict[str, Any] = Field(default_factory=dict)
 
@@ -119,6 +130,7 @@ async def website_wireframe_node(state: Any) -> dict[str, Any]:
         brand_name=data.brand_name,
         user_prompt=data.user_prompt,
         business_niche=data.business_niche,
+        brand_guideline=json.dumps(data.brand_guideline),
         seo_keywords=json.dumps(_seo_keywords(data.seo_analysis)),
         existing_website_wireframe=json.dumps(data.website_wireframe),
     )
