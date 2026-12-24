@@ -33,9 +33,11 @@ include the sections needed to meet the request, but do not add generic or redun
 Treat the user's requested section structure as a requirement: preserve section names,
 counts, order, types, hierarchy, and content slots instead of replacing them with a
 generic template. The 2-4 section range (home 3-4) is a default only when the user has
-not specified a structure; never truncate a requested structure to fit that default.
-Give every section a unique id, order, type, and brief content-slot list, and use lowercase
-slugs. Do not write final copy, invent business facts, or add backend-dependent features.
+not specified a structure; never truncate a requested structure to fit that default. When
+choosing freely, prefer the lower end: about 2-3 sections on inner pages and 3-4 on home,
+with no extra section that does not serve the page goal. Give every section a unique id,
+order, type, and a brief content-slot list of about 2-4 slots, and use lowercase slugs. Do
+not write final copy, invent business facts, or add backend-dependent features.
 Preserve existing structure when editing unless the user asks to change it.
 """.strip()
 

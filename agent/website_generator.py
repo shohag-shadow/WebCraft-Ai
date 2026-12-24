@@ -36,12 +36,18 @@ instead of inventing a new visual system. Add only a few restrained, useful effe
 example, a subtle shadow, gradient, or hover/focus transition); avoid visual clutter and
 respect `prefers-reduced-motion`. Keep the page self-contained with inline CSS and system
 fonts; do not add external stylesheets or font requests.
-Keep the generated source concise and token-efficient: use only the semantic HTML and
-focused inline CSS needed for the requested page, and avoid redundant wrappers, repeated
-style rules, verbose comments, elaborate decorative markup, and unnecessary effects. Reuse
-the supplied shared components and design tokens rather than recreating them. Do not shorten
-or omit required sections, copy, accessibility, SEO metadata, responsiveness, or useful
-visual hierarchy to reduce code size; visual spacing should still suit the requested design.
+Keep the generated source small and lean. Target the smallest HTML and CSS that still meets
+the brief and looks polished; as a guide, aim for about 150-300 lines of markup and CSS per
+page, and keep repairs from growing the file. Write one compact `<style>` block using shared
+class selectors and CSS variables from the design tokens. Do not repeat declarations, add
+redundant wrapper elements, use per-element inline `style` attributes (except tiny one-off
+values), add decorative SVGs or icon sets, write long comments, or add keyframe animations
+or multiple variations of the same effect. Prefer strong typography, spacing, and one or two
+brand-specific accents over heavy decoration. Still make the page look designed for this
+brand using the approved colors, type, spacing, and supplied wireframe sections; do not fall
+back to a generic template. Do not omit required sections, copy, accessibility, SEO metadata,
+or responsiveness to reduce code size. Reuse the supplied shared components and design tokens
+rather than recreating them.
 
 Preserve every required wireframe section and its order; do not replace a specified structure
 with a generic layout. Include one top-level `<section>` inside `<main>` per wireframe
