@@ -8,6 +8,7 @@ from langchain.tools import tool, ToolRuntime
 from langgraph.config import get_stream_writer
 from langgraph.types import Command
 
+from agent.limits import AgentLimitsMiddleware
 from logging_config import traced_node
 from agent.models import (
     main_model,
@@ -77,7 +78,11 @@ wireframe_agent = create_agent(
     model=better_model,
     system_prompt=SYSTEM_PROMPT,
     response_format=WebsiteWireframeOutput,
-    middleware=[ModelFallbackMiddleware(main_model, fallback_1, fallback_2), better_api_key_middleware],
+    middleware=[
+        ModelFallbackMiddleware(main_model, fallback_1, fallback_2),
+        better_api_key_middleware,
+        AgentLimitsMiddleware("wireframe_agent"),
+    ],
 )
 
 

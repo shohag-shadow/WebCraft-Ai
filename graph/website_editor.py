@@ -7,6 +7,7 @@ from langchain.agents.middleware import ModelFallbackMiddleware
 from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 
+from agent.limits import AgentLimitsMiddleware
 from agent.editor_qa import build_changed_element_context, review_edited_changes
 from agent.models import (
     better_api_key_middleware,
@@ -63,6 +64,7 @@ async def editor_agent_node(state: WebsiteEditorState) -> dict[str, Any]:
         middleware=[
             ModelFallbackMiddleware(main_model, fallback_1, fallback_2),
             better_api_key_middleware,
+            AgentLimitsMiddleware("website_editor_agent"),
         ],
     )
     attempt = int(state.get("edit_attempts", 0) or 0) + 1

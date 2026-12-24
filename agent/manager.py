@@ -6,6 +6,7 @@ from langchain.tools import tool, ToolRuntime
 from langchain.messages import ToolMessage
 from langgraph.types import Command
 
+from agent.limits import AgentLimitsMiddleware
 from agent.models import main_model, fallback_1, fallback_2, main_api_key_middleware
 from agent.schemas import ManagerReply, ManagerState
 from agent.niche_analyser import call_niche_analyser
@@ -132,6 +133,10 @@ def build_manager_agent(checkpointer: object):
         tools=manager_tools,
         response_format=ManagerReply,
         state_schema=ManagerState,
-        middleware=[ModelFallbackMiddleware(fallback_1, fallback_2), main_api_key_middleware],
+        middleware=[
+            ModelFallbackMiddleware(fallback_1, fallback_2),
+            main_api_key_middleware,
+            AgentLimitsMiddleware("manager"),
+        ],
         checkpointer=checkpointer,  # type: ignore[arg-type]
     )

@@ -29,8 +29,8 @@ def _env_list(name: str) -> list[str]:
 
 
 AGENT_TIMEOUT_SECONDS = _env_positive_float("AGENT_TIMEOUT_SECONDS", 180.0)
-# One model request must finish well before the hard agent timeout so that
-# model retries and fallback models still have time to run.
+WORKFLOW_TIMEOUT_SECONDS = _env_positive_float("WORKFLOW_TIMEOUT_SECONDS", 1800.0)
+# Provider-level timeouts are additionally bounded by each agent's model-call limit.
 MODEL_TIMEOUT_SECONDS = _env_positive_float("MODEL_TIMEOUT_SECONDS", 60.0)
 
 

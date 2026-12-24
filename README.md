@@ -163,7 +163,8 @@ Environment variable reference:
 | `WORKFLOW_REDIS_URL` | Redis-backed workflow events and snapshots |
 | `CELERY_MAX_RETRIES` | Maximum Celery task retries |
 | `CELERY_DEAD_LETTER_QUEUE` | Queue name used for exhausted tasks |
-| `AGENT_TIMEOUT_SECONDS` | Long-running workflow timeout |
+| `AGENT_TIMEOUT_SECONDS` | Fallback timeout for agent calls without a per-agent budget |
+| `WORKFLOW_TIMEOUT_SECONDS` | Maximum active time for one manager workflow attempt |
 | `MODEL_TIMEOUT_SECONDS` | Per-model request timeout |
 
 Keep `REFRESH_TOKEN_EXPIRE_DAYS` and the frontend `REFRESH_TOKEN_MAX_AGE` in sync. For example, 30 days is `2592000` seconds.
@@ -171,6 +172,12 @@ Keep `REFRESH_TOKEN_EXPIRE_DAYS` and the frontend `REFRESH_TOKEN_MAX_AGE` in syn
 Optional logging settings are `LOG_LEVEL`, `LOG_JSON`, and `SQL_ECHO`. Model-specific
 timeouts can be set with `FALLBACK_1_TIMEOUT_SECONDS`, `FALLBACK_2_TIMEOUT_SECONDS`,
 and `BETTER_MODEL_TIMEOUT_SECONDS`.
+
+Per-agent output-token caps, model-request limits, and hard agent-call timeouts are
+defined in `agent/limits.py`. The manager has a 12,000-token output cap and a separate
+30-minute workflow-attempt deadline. Per-agent model-call deadlines and output caps also
+apply to fallback models and API-key-rotated models. Celery retries start another bounded
+attempt.
 
 ### 5. Start the Celery worker
 

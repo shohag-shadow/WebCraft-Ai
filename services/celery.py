@@ -18,7 +18,7 @@ configure_logging("worker")
 
 from agent.context import reset_active_checkpointer, set_active_checkpointer
 from agent.manager import build_manager_agent
-from settings import celery_settings, checkpointer_url
+from settings import WORKFLOW_TIMEOUT_SECONDS, celery_settings, checkpointer_url
 
 logger = logging.getLogger(__name__)
 
@@ -100,16 +100,29 @@ class WorkflowCancelled(Exception):
     """Raised when a user requests cancellation of an active workflow."""
 
 
-async def _run_with_cancellation(awaitable: Any, task_id: str) -> Any:
-    """Cancel the active graph cooperatively when its Redis marker is set."""
+async def _run_with_cancellation(
+    awaitable: Any,
+    task_id: str,
+    timeout_seconds: float = WORKFLOW_TIMEOUT_SECONDS,
+) -> Any:
+    """Cancel the active graph on request or after its workflow deadline."""
     if await asyncio.to_thread(redis_client.get, cancel_key(task_id)):
         raise WorkflowCancelled
 
     execution = asyncio.create_task(awaitable)
     last_heartbeat = time.monotonic()
+    deadline = last_heartbeat + timeout_seconds
     try:
         while True:
-            done, _ = await asyncio.wait({execution}, timeout=1)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(
+                    f"Workflow {task_id} timed out after {timeout_seconds:g} seconds"
+                )
+            done, _ = await asyncio.wait(
+                {execution},
+                timeout=min(1, remaining),
+            )
             if done:
                 return await execution
             if time.monotonic() - last_heartbeat >= 30:

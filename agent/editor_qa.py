@@ -6,6 +6,7 @@ from langchain.agents import create_agent
 from langchain.agents.middleware import ModelFallbackMiddleware
 from pydantic import BaseModel, Field
 
+from agent.limits import AgentLimitsMiddleware
 from agent.models import (
     better_api_key_middleware,
     better_model,
@@ -66,6 +67,7 @@ editor_qa_agent = create_agent(
     middleware=[
         ModelFallbackMiddleware(main_model, fallback_1, fallback_2),
         better_api_key_middleware,
+        AgentLimitsMiddleware("website_editor_qa_agent"),
     ],
 )
 

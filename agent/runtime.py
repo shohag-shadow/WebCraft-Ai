@@ -4,6 +4,7 @@ import asyncio
 import logging
 from typing import Any
 
+from agent.limits import get_agent_limits
 from settings import agent_timeout_seconds
 
 logger = logging.getLogger(__name__)
@@ -17,7 +18,14 @@ async def run_agent_call(
     timeout: float | None = None,
 ) -> Any:
     """Invoke one agent and fail with TimeoutError after the configured limit."""
-    limit = timeout if timeout is not None else agent_timeout_seconds
+    agent_limits = get_agent_limits(agent_name)
+    limit = timeout
+    if limit is None:
+        limit = (
+            agent_limits.timeout_seconds
+            if agent_limits is not None
+            else agent_timeout_seconds
+        )
     try:
         return await asyncio.wait_for(agent.ainvoke(payload), timeout=limit)
     except asyncio.TimeoutError:

@@ -7,6 +7,7 @@ from langchain_core.prompts import PromptTemplate
 from langchain.tools import tool, ToolRuntime
 from langgraph.types import Command
 
+from agent.limits import AgentLimitsMiddleware
 from agent.models import (
     main_model,
     fallback_1,
@@ -94,7 +95,11 @@ qa_agent = create_agent(
     model=better_model,
     system_prompt=SYSTEM_PROMPT,
     response_format=QaReviewOutput,
-    middleware=[ModelFallbackMiddleware(main_model, fallback_1, fallback_2), better_api_key_middleware],
+    middleware=[
+        ModelFallbackMiddleware(main_model, fallback_1, fallback_2),
+        better_api_key_middleware,
+        AgentLimitsMiddleware("qa_agent"),
+    ],
 )
 
 

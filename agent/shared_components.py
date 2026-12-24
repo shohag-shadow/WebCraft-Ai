@@ -14,6 +14,7 @@ from langchain_core.prompts import PromptTemplate
 from langgraph.config import get_stream_writer
 from pydantic import BaseModel, Field
 
+from agent.limits import AgentLimitsMiddleware
 from agent.models import (
     main_model,
     fallback_1,
@@ -136,14 +137,22 @@ shared_components_agent = create_agent(
     model=better_model,
     system_prompt=SHARED_SYSTEM_PROMPT,
     response_format=SharedComponentsOutput,
-    middleware=[ModelFallbackMiddleware(main_model, fallback_1, fallback_2), better_api_key_middleware],
+    middleware=[
+        ModelFallbackMiddleware(main_model, fallback_1, fallback_2),
+        better_api_key_middleware,
+        AgentLimitsMiddleware("shared_components_agent"),
+    ],
 )
 
 shared_qa_agent = create_agent(
     model=better_model,
     system_prompt=SHARED_QA_SYSTEM_PROMPT,
     response_format=SharedQaReviewOutput,
-    middleware=[ModelFallbackMiddleware(main_model, fallback_1, fallback_2), better_api_key_middleware],
+    middleware=[
+        ModelFallbackMiddleware(main_model, fallback_1, fallback_2),
+        better_api_key_middleware,
+        AgentLimitsMiddleware("shared_qa_agent"),
+    ],
 )
 
 

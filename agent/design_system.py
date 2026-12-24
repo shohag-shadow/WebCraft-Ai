@@ -9,6 +9,7 @@ from langgraph.config import get_stream_writer
 from langgraph.types import Command
 
 from logging_config import traced_node
+from agent.limits import AgentLimitsMiddleware
 from agent.models import main_model, fallback_1, fallback_2, main_api_key_middleware
 from agent.runtime import run_agent_call
 from agent.schemas import invoke_execution_graph_from_node
@@ -67,7 +68,11 @@ design_system_agent = create_agent(
     model=main_model,
     system_prompt=SYSTEM_PROMPT,
     response_format=DesignSystemOutput,
-    middleware=[ModelFallbackMiddleware(fallback_1, fallback_2), main_api_key_middleware],
+    middleware=[
+        ModelFallbackMiddleware(fallback_1, fallback_2),
+        main_api_key_middleware,
+        AgentLimitsMiddleware("design_system_agent"),
+    ],
 )
 
 
