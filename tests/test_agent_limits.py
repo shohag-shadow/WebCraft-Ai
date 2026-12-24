@@ -46,27 +46,26 @@ class AgentLimitsTests(unittest.IsolatedAsyncioTestCase):
             "generated",
         )
 
-    async def test_model_request_deadline_cancels_a_slow_attempt(self):
-        middleware = AgentLimitsMiddleware("niche_analyser_agent")
-        middleware._limits = replace(
-            AGENT_LIMITS["niche_analyser_agent"],
-            model_request_timeout_seconds=0.01,
-        )
+    async def test_model_request_uses_the_full_agent_timeout(self):
+        middleware = AgentLimitsMiddleware("content_agent")
+        request = FakeRequest(model=FakeModel(bound_kwargs={}))
 
-        async def handler(_request: FakeRequest) -> None:
-            await asyncio.sleep(0.1)
-
-        with self.assertRaises(TimeoutError):
-            await middleware.awrap_model_call(
-                FakeRequest(model=FakeModel(bound_kwargs={})),
-                handler,
+        async def handler(limited_request: FakeRequest) -> str:
+            self.assertEqual(
+                limited_request.model.bound_kwargs["timeout"],
+                AGENT_LIMITS["content_agent"].timeout_seconds,
             )
+            return "generated"
+
+        self.assertEqual(
+            await middleware.awrap_model_call(request, handler),
+            "generated",
+        )
 
     async def test_agent_call_uses_its_named_timeout(self):
         limits = AgentLimits(
             max_output_tokens=1_000,
             timeout_seconds=0.01,
-            model_request_timeout_seconds=0.01,
         )
 
         class SlowAgent:
@@ -83,10 +82,33 @@ class AgentLimitsTests(unittest.IsolatedAsyncioTestCase):
 
     def test_manager_has_large_budget_and_agent_aliases_resolve(self):
         self.assertEqual(AGENT_LIMITS["manager"].max_output_tokens, 12_000)
-        self.assertEqual(AGENT_LIMITS["website_generator_agent"].timeout_seconds, 600)
+        self.assertEqual(AGENT_LIMITS["manager"].timeout_seconds, 300)
         self.assertEqual(
             get_agent_limits("qa_agent[about]"),
             AGENT_LIMITS["qa_agent"],
+        )
+
+    def test_agent_timeouts_follow_the_audit_table(self):
+        expected = {
+            "niche_analyser_agent": 210,
+            "audience_analyser_agent": 210,
+            "competitor_analyser_agent": 210,
+            "seo_analyser_agent": 210,
+            "design_system_agent": 210,
+            "brand_guideline_agent": 300,
+            "wireframe_agent": 300,
+            "content_agent": 300,
+            "shared_components_agent": 300,
+            "shared_qa_agent": 210,
+            "website_editor_qa_agent": 210,
+            "qa_agent": 300,
+            "website_generator_agent": 390,
+            "website_editor_agent": 600,
+            "manager": 300,
+        }
+        self.assertEqual(
+            {name: limits.timeout_seconds for name, limits in AGENT_LIMITS.items()},
+            expected,
         )
 
     async def test_workflow_deadline_cancels_the_active_graph(self):

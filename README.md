@@ -165,7 +165,7 @@ Environment variable reference:
 | `CELERY_DEAD_LETTER_QUEUE` | Queue name used for exhausted tasks |
 | `AGENT_TIMEOUT_SECONDS` | Fallback timeout for agent calls without a per-agent budget |
 | `WORKFLOW_TIMEOUT_SECONDS` | Maximum active time for one manager workflow attempt |
-| `MODEL_TIMEOUT_SECONDS` | Per-model request timeout |
+| `MODEL_TIMEOUT_SECONDS` | Fallback model request timeout; agents use their timeout from `agent/limits.py` |
 
 Keep `REFRESH_TOKEN_EXPIRE_DAYS` and the frontend `REFRESH_TOKEN_MAX_AGE` in sync. For example, 30 days is `2592000` seconds.
 
@@ -174,11 +174,11 @@ timeouts can be set with `FALLBACK_1_TIMEOUT_SECONDS`, `FALLBACK_2_TIMEOUT_SECON
 and `BETTER_MODEL_TIMEOUT_SECONDS`.
 API and Celery worker logs use the shared stdout formatter and tracing context.
 
-Per-agent output-token caps, model-request limits, and hard agent-call timeouts are
-defined in `agent/limits.py`. The manager has a 12,000-token output cap and a separate
-30-minute workflow-attempt deadline. Per-agent model-call deadlines and output caps also
-apply to fallback models and API-key-rotated models. Celery retries start another bounded
-attempt.
+Per-agent output-token caps and hard agent-call timeouts are defined in `agent/limits.py`.
+The manager has a 12,000-token output cap, a 300-second limit for each model request, and
+a separate 30-minute workflow-attempt deadline. Each agent's model requests wait for the
+full agent timeout, including fallback models and API-key-rotated models. Celery retries
+start another bounded attempt.
 
 ### 5. Start the Celery worker
 
