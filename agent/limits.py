@@ -10,7 +10,7 @@ from langchain.agents.middleware import AgentMiddleware
 @dataclass(frozen=True)
 class AgentLimits:
     max_output_tokens: int
-    timeout_seconds: float
+    timeout_seconds: float | None
     model_timeout_seconds: float | None = None
 
 
@@ -24,10 +24,10 @@ AGENT_LIMITS: dict[str, AgentLimits] = {
     "wireframe_agent": AgentLimits(8_000, 300),
     "design_system_agent": AgentLimits(1_500, 210),
     "content_agent": AgentLimits(4_000, 300),
-    "shared_components_agent": AgentLimits(5_000, 300),
-    "shared_qa_agent": AgentLimits(2_000, 210),
-    "website_generator_agent": AgentLimits(16_000, 300, 300),
-    "qa_agent": AgentLimits(3_000, 300),
+    "shared_components_agent": AgentLimits(5_000, None, 300),
+    "shared_qa_agent": AgentLimits(2_000, None, 300),
+    "website_generator_agent": AgentLimits(16_000, None, 300),
+    "qa_agent": AgentLimits(3_000, None, 300),
     "website_editor_agent": AgentLimits(6_000, 600),
     "website_editor_qa_agent": AgentLimits(2_000, 210),
 }
@@ -71,6 +71,7 @@ class AgentLimitsMiddleware(AgentMiddleware):
             return cached
         update: dict[str, Any] = {
             "request_timeout": timeout,
+            "max_retries": 0,
             "client": None,
             "async_client": None,
             "root_client": None,
@@ -95,14 +96,16 @@ class AgentLimitsMiddleware(AgentMiddleware):
             else self._limits.timeout_seconds
         )
         model = request.model
-        if hasattr(model, "request_timeout"):
+        if hasattr(model, "request_timeout") and model_timeout is not None:
             model = self._with_model_timeout(model, model_timeout)
             model = model.bind(max_tokens=self._limits.max_output_tokens)
-        else:
+        elif model_timeout is not None:
             model = model.bind(
                 max_tokens=self._limits.max_output_tokens,
                 timeout=model_timeout,
             )
+        else:
+            model = model.bind(max_tokens=self._limits.max_output_tokens)
         return request.override(model=model)
 
     def wrap_model_call(self, request: Any, handler: Any) -> Any:

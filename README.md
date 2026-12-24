@@ -174,12 +174,15 @@ timeouts can be set with `FALLBACK_1_TIMEOUT_SECONDS`, `FALLBACK_2_TIMEOUT_SECON
 and `BETTER_MODEL_TIMEOUT_SECONDS`.
 API and Celery worker logs use the shared stdout formatter and tracing context.
 
-Per-agent output-token caps and hard agent-call timeouts are defined in `agent/limits.py`.
+Per-agent output-token caps and agent-call timeouts are defined in `agent/limits.py`.
 The manager has a 12,000-token output cap, a 300-second limit for each model request, and
-a separate 30-minute workflow-attempt deadline. Each agent's model requests wait for the
-full agent timeout, including fallback models and API-key-rotated models. The website
-generator and QA reviewer each get 300 seconds per model request and per agent call.
-Celery retries start another bounded attempt.
+a separate 30-minute workflow-attempt deadline. Other agents use their agent-call timeout
+for each model request, including fallback and API-key-rotated models.
+
+The shared layout generator, shared layout QA, page generator, and QA reviewer have no
+outer agent-call time limit. Each of their model HTTP requests gets a 300-second timeout,
+including repair runs, fallback models, and rotated API keys. Model SDK retries are set
+to 0, so each request uses one timeout only. Celery retries start another bounded attempt.
 
 ### 5. Start the Celery worker
 

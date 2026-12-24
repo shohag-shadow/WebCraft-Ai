@@ -54,7 +54,7 @@ class ModelConfig(BaseModel):
     API_KEY: str = "none"
     TEMPERATURE: Optional[float] = 0.0
     REASONING_EFFORT: Optional[ReasoningLevel] = None
-    MAX_RETRIES: int = 1
+    MAX_RETRIES: int = 0
     TIMEOUT_SECONDS: float = MODEL_TIMEOUT_SECONDS
 
 
@@ -65,7 +65,7 @@ class ChatModelSettings(ModelConfig):
     API_KEY: str = os.getenv("API_KEY", "none")
     TEMPERATURE: Optional[float] = float(os.getenv("TEMPERATURE", 0.0))
     REASONING_EFFORT: Optional[ReasoningLevel] = os.getenv("REASONING_EFFORT", "low")  # type: ignore
-    MAX_RETRIES: int = int(os.getenv("MAX_RETRIES", 1))
+    MAX_RETRIES: int = 0
     TIMEOUT_SECONDS: float = _env_positive_float("MODEL_TIMEOUT_SECONDS", MODEL_TIMEOUT_SECONDS)
 
 
@@ -76,7 +76,7 @@ class Fallback1ModelSettings(ModelConfig):
     API_KEY: str = os.getenv("FALLBACK_1_API_KEY", "none")
     TEMPERATURE: Optional[float] = float(os.getenv("FALLBACK_1_TEMPERATURE", 0.0))
     REASONING_EFFORT: Optional[ReasoningLevel] = os.getenv("FALLBACK_1_REASONING_EFFORT")  # type: ignore
-    MAX_RETRIES: int = int(os.getenv("FALLBACK_1_MAX_RETRIES", 1))
+    MAX_RETRIES: int = 0
     TIMEOUT_SECONDS: float = _env_positive_float("FALLBACK_1_TIMEOUT_SECONDS", MODEL_TIMEOUT_SECONDS)
 
 
@@ -87,7 +87,7 @@ class Fallback2ModelSettings(ModelConfig):
     API_KEY: str = os.getenv("FALLBACK_2_API_KEY", "none")
     TEMPERATURE: Optional[float] = float(os.getenv("FALLBACK_2_TEMPERATURE", 0.0))
     REASONING_EFFORT: Optional[ReasoningLevel] = os.getenv("FALLBACK_2_REASONING_EFFORT")  # type: ignore
-    MAX_RETRIES: int = int(os.getenv("FALLBACK_2_MAX_RETRIES", 1))
+    MAX_RETRIES: int = 0
     TIMEOUT_SECONDS: float = _env_positive_float("FALLBACK_2_TIMEOUT_SECONDS", MODEL_TIMEOUT_SECONDS)
 
 class BetterModelSettings(ModelConfig):
@@ -97,7 +97,7 @@ class BetterModelSettings(ModelConfig):
     API_KEY: str = os.getenv("BETTER_MODEL_API_KEY", "none")
     TEMPERATURE: Optional[float] = float(os.getenv("BETTER_MODEL_TEMPERATURE", 0.0))
     REASONING_EFFORT: Optional[ReasoningLevel] = os.getenv("BETTER_MODEL_REASONING_EFFORT")  # type: ignore
-    MAX_RETRIES: int = int(os.getenv("BETTER_MODEL_MAX_RETRIES", 1))
+    MAX_RETRIES: int = 0
     TIMEOUT_SECONDS: float = _env_positive_float("BETTER_MODEL_TIMEOUT_SECONDS", MODEL_TIMEOUT_SECONDS)
 
 

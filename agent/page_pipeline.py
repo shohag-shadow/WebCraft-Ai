@@ -42,6 +42,7 @@ class PagePipelineState(TypedDict, total=False):
     # Internal page state (names do not clash with execution state keys)
     page_html: str
     page_generate_error: str
+    page_qa_error: str
     page_qa_report: dict[str, Any]
     page_qa_passed: bool
     page_generate_attempts: int
@@ -77,6 +78,8 @@ def route_after_page_generate(state: PagePipelineState) -> str:
 def route_after_page_qa(state: PagePipelineState) -> str:
     """Stop when QA passes or a limit is reached; else repair."""
     if state.get("page_qa_passed"):
+        return "page_result_node"
+    if state.get("page_qa_error"):
         return "page_result_node"
     if int(state.get("page_qa_attempts", 0) or 0) >= MAX_QA_ATTEMPTS:
         return "page_result_node"
@@ -224,16 +227,21 @@ async def page_qa_node(state: PagePipelineState) -> dict[str, Any]:
         )
     except Exception as exc:
         logger.exception("QA review failed for page '%s'", page_slug)
+        error = f"{type(exc).__name__}: {exc}"
         writer(
             {
                 "node": "qa_reviewer_node",
                 "status": "failed",
                 "message": f"QA review failed for '{page_name}': {exc}",
-                "error": f"{type(exc).__name__}: {exc}",
+                "error": error,
                 "page": page_slug,
             }
         )
-        raise
+        return {
+            "page_qa_error": error,
+            "page_qa_passed": False,
+            "page_qa_attempts": attempt,
+        }
 
     structure_report = state.get("page_structure_report") or {}
     structure_errors = structure_report.get("errors") or []
@@ -293,7 +301,7 @@ async def page_result_node(state: PagePipelineState) -> dict[str, Any]:
     generate_attempts = int(state.get("page_generate_attempts", 0) or 0)
     qa_attempts = int(state.get("page_qa_attempts", 0) or 0)
 
-    error = state.get("page_generate_error") or ""
+    error = state.get("page_generate_error") or state.get("page_qa_error") or ""
     failed = bool(error) or not str(html).strip()
     if failed:
         passed = False

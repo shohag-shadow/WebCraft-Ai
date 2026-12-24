@@ -56,8 +56,11 @@ class AgentLimitsTests(unittest.IsolatedAsyncioTestCase):
                 300,
             )
             self.assertEqual(
-                AGENT_LIMITS["website_generator_agent"].timeout_seconds,
+                AGENT_LIMITS["website_generator_agent"].model_timeout_seconds,
                 300,
+            )
+            self.assertIsNone(
+                AGENT_LIMITS["website_generator_agent"].timeout_seconds
             )
             return "generated"
 
@@ -83,6 +86,7 @@ class AgentLimitsTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(timed.request_timeout, 300)
             self.assertEqual(timed.stream_chunk_timeout, 300)
             self.assertEqual(timed.root_async_client.timeout, 300)
+            self.assertEqual(timed.max_retries, 0)
             self.assertEqual(timed.kwargs["max_tokens"], 16_000)
             self.assertNotIn("timeout", timed.kwargs)
             return "generated"
@@ -126,6 +130,32 @@ class AgentLimitsTests(unittest.IsolatedAsyncioTestCase):
                     agent_name="test_agent",
                 )
 
+    def test_generation_and_qa_models_get_300_second_requests_with_no_retries(self):
+        for name in (
+            "shared_components_agent",
+            "shared_qa_agent",
+            "website_generator_agent",
+            "qa_agent",
+        ):
+            limits = AGENT_LIMITS[name]
+            self.assertEqual(limits.model_timeout_seconds, 300)
+            self.assertIsNone(limits.timeout_seconds)
+
+    async def test_agent_call_without_limit_skips_outer_timeout(self):
+        class FastAgent:
+            async def ainvoke(self, _payload: dict[str, Any]) -> str:
+                return "ok"
+
+        with patch.object(
+            asyncio, "wait_for", side_effect=AssertionError("outer timeout used")
+        ):
+            result = await run_agent_call(
+                FastAgent(),
+                {},
+                agent_name="website_generator_agent[home]",
+            )
+        self.assertEqual(result, "ok")
+
     def test_manager_has_large_budget_and_agent_aliases_resolve(self):
         self.assertEqual(AGENT_LIMITS["manager"].max_output_tokens, 12_000)
         self.assertEqual(AGENT_LIMITS["manager"].timeout_seconds, 300)
@@ -144,11 +174,11 @@ class AgentLimitsTests(unittest.IsolatedAsyncioTestCase):
             "brand_guideline_agent": 300,
             "wireframe_agent": 300,
             "content_agent": 300,
-            "shared_components_agent": 300,
-            "shared_qa_agent": 210,
+            "shared_components_agent": None,
+            "shared_qa_agent": None,
             "website_editor_qa_agent": 210,
-            "qa_agent": 300,
-            "website_generator_agent": 300,
+            "qa_agent": None,
+            "website_generator_agent": None,
             "website_editor_agent": 600,
             "manager": 300,
         }

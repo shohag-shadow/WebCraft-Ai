@@ -151,6 +151,17 @@ class GenerationHelpersTests(unittest.TestCase):
             ),
             "page_result_node",
         )
+        self.assertEqual(
+            route_after_page_qa(
+                {
+                    "page_qa_error": "TimeoutError: qa timed out",
+                    "page_qa_passed": False,
+                    "page_qa_attempts": 1,
+                    "page_generate_attempts": 1,
+                }
+            ),
+            "page_result_node",
+        )
 
     def test_route_after_pages_retries_only_failed_pages(self):
         state = {
