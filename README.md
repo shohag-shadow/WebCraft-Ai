@@ -278,4 +278,5 @@ The FastAPI login route accepts form fields (`username` and `password`). `userna
 - A follow-up or approval cannot be dispatched while the previous Celery job is still running.
 - Generated HTML is stored as task state and is delivered through the task snapshot rather than being included in agent chat responses.
 - The project can generate at most 3 pages and requires at least 2 pages for the website execution graph.
+- When one page fails, the workflow keeps the pages that passed and retries only the failed page once. After that retry, a page that still fails is left out of the website, and its error is saved as a QA error.
 
