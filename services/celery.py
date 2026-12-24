@@ -9,7 +9,12 @@ from typing import Any
 import redis
 from celery import Celery
 from celery.exceptions import Ignore
-from celery.signals import worker_process_init, worker_ready, worker_shutdown
+from celery.signals import (
+    setup_logging,
+    worker_process_init,
+    worker_ready,
+    worker_shutdown,
+)
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from logging_config import configure_logging, log_context
@@ -21,6 +26,16 @@ from agent.manager import build_manager_agent
 from settings import WORKFLOW_TIMEOUT_SECONDS, celery_settings, checkpointer_url
 
 logger = logging.getLogger(__name__)
+
+
+def _configure_celery_logging(**_: Any) -> None:
+    """Keep Celery's own and application logs on the shared stdout logger."""
+    configure_logging("worker")
+    for name in ("celery", "celery.task", "celery.redirected"):
+        logging.getLogger(name).propagate = True
+
+
+setup_logging.connect(_configure_celery_logging, weak=False)
 
 celery_app = Celery(
     "brand_strategy_worker",
@@ -556,7 +571,7 @@ def workflow_dead_letter(payload: dict[str, Any]) -> dict[str, Any]:
 
 @worker_process_init.connect
 def _configure_worker_process_logging(**_: Any) -> None:
-    configure_logging("worker")
+    _configure_celery_logging()
 
 
 @worker_ready.connect

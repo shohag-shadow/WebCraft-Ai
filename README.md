@@ -172,6 +172,7 @@ Keep `REFRESH_TOKEN_EXPIRE_DAYS` and the frontend `REFRESH_TOKEN_MAX_AGE` in syn
 Optional logging settings are `LOG_LEVEL`, `LOG_JSON`, and `SQL_ECHO`. Model-specific
 timeouts can be set with `FALLBACK_1_TIMEOUT_SECONDS`, `FALLBACK_2_TIMEOUT_SECONDS`,
 and `BETTER_MODEL_TIMEOUT_SECONDS`.
+API and Celery worker logs use the shared stdout formatter and tracing context.
 
 Per-agent output-token caps, model-request limits, and hard agent-call timeouts are
 defined in `agent/limits.py`. The manager has a 12,000-token output cap and a separate
