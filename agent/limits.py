@@ -1,6 +1,7 @@
 """Per-agent output and execution budgets."""
 
 from dataclasses import dataclass
+from threading import Lock
 from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware
@@ -51,6 +52,41 @@ class AgentLimitsMiddleware(AgentMiddleware):
         if limits is None:
             raise ValueError(f"No limits configured for agent {agent_name!r}")
         self._limits = limits
+        self._models: dict[int, Any] = {}
+        self._lock = Lock()
+
+    def _with_model_timeout(self, model: Any, timeout: float) -> Any:
+        """Rebuild an OpenAI-style chat model with a real client timeout.
+
+        ``bind(timeout=...)`` only adds a request body field. The HTTP client
+        keeps the timeout from model construction. Rebuild the clients here so
+        the per-agent timeout applies to the actual request.
+        """
+        if not hasattr(model, "request_timeout"):
+            return model
+        key = id(model)
+        with self._lock:
+            cached = self._models.get(key)
+        if cached is not None:
+            return cached
+        update: dict[str, Any] = {
+            "request_timeout": timeout,
+            "client": None,
+            "async_client": None,
+            "root_client": None,
+            "root_async_client": None,
+            "http_client": None,
+            "http_async_client": None,
+        }
+        if hasattr(model, "stream_chunk_timeout"):
+            update["stream_chunk_timeout"] = timeout
+        rebuilt = model.model_copy(update=update)
+        validate = getattr(rebuilt, "validate_environment", None)
+        if callable(validate):
+            rebuilt = validate()
+        with self._lock:
+            self._models[key] = rebuilt
+        return rebuilt
 
     def _limited_request(self, request: Any) -> Any:
         model_timeout = (
@@ -58,12 +94,16 @@ class AgentLimitsMiddleware(AgentMiddleware):
             if self._limits.model_timeout_seconds is not None
             else self._limits.timeout_seconds
         )
-        return request.override(
-            model=request.model.bind(
+        model = request.model
+        if hasattr(model, "request_timeout"):
+            model = self._with_model_timeout(model, model_timeout)
+            model = model.bind(max_tokens=self._limits.max_output_tokens)
+        else:
+            model = model.bind(
                 max_tokens=self._limits.max_output_tokens,
                 timeout=model_timeout,
             )
-        )
+        return request.override(model=model)
 
     def wrap_model_call(self, request: Any, handler: Any) -> Any:
         return handler(self._limited_request(request))

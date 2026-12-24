@@ -66,6 +66,32 @@ class AgentLimitsTests(unittest.IsolatedAsyncioTestCase):
             "generated",
         )
 
+    async def test_generator_model_request_sets_http_client_timeout(self):
+        from langchain_openai import ChatOpenAI
+
+        model = ChatOpenAI(
+            model="test-model",
+            api_key="test-key",
+            base_url="https://example.invalid/v1",
+            timeout=90,
+        )
+        middleware = AgentLimitsMiddleware("website_generator_agent")
+        request = FakeRequest(model=model)
+
+        async def handler(limited_request: FakeRequest) -> str:
+            timed = limited_request.model
+            self.assertEqual(timed.request_timeout, 300)
+            self.assertEqual(timed.stream_chunk_timeout, 300)
+            self.assertEqual(timed.root_async_client.timeout, 300)
+            self.assertEqual(timed.kwargs["max_tokens"], 16_000)
+            self.assertNotIn("timeout", timed.kwargs)
+            return "generated"
+
+        self.assertEqual(
+            await middleware.awrap_model_call(request, handler),
+            "generated",
+        )
+
     async def test_model_request_uses_the_full_agent_timeout(self):
         middleware = AgentLimitsMiddleware("content_agent")
         request = FakeRequest(model=FakeModel(bound_kwargs={}))
