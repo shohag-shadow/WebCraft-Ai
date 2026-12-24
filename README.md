@@ -177,8 +177,9 @@ API and Celery worker logs use the shared stdout formatter and tracing context.
 Per-agent output-token caps and hard agent-call timeouts are defined in `agent/limits.py`.
 The manager has a 12,000-token output cap, a 300-second limit for each model request, and
 a separate 30-minute workflow-attempt deadline. Each agent's model requests wait for the
-full agent timeout, including fallback models and API-key-rotated models. Celery retries
-start another bounded attempt.
+full agent timeout, including fallback models and API-key-rotated models. The website
+generator is the exception: each model request has a 90-second limit, and the full agent
+call has a 180-second limit. Celery retries start another bounded attempt.
 
 ### 5. Start the Celery worker
 

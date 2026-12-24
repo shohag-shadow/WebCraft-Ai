@@ -41,6 +41,7 @@ class PagePipelineState(TypedDict, total=False):
 
     # Internal page state (names do not clash with execution state keys)
     page_html: str
+    page_generate_error: str
     page_qa_report: dict[str, Any]
     page_qa_passed: bool
     page_generate_attempts: int
@@ -61,6 +62,15 @@ def route_page_start(state: PagePipelineState) -> str:
     """Run deterministic section-ID QA before reviewing generated or existing HTML."""
     if state.get("qa_first") and state.get("existing_html"):
         return "page_structure_qa_node"
+    return "page_generate_node"
+
+
+def route_after_page_generate(state: PagePipelineState) -> str:
+    """Continue after a successful generation, retry after a failure, or stop."""
+    if not state.get("page_generate_error"):
+        return "page_structure_qa_node"
+    if int(state.get("page_generate_attempts", 0) or 0) >= MAX_GENERATION_ATTEMPTS:
+        return "page_result_node"
     return "page_generate_node"
 
 
@@ -122,7 +132,10 @@ async def page_generate_node(state: PagePipelineState) -> dict[str, Any]:
                 "page": page_slug,
             }
         )
-        raise
+        return {
+            "page_generate_error": f"{type(exc).__name__}: {exc}",
+            "page_generate_attempts": attempt,
+        }
 
     writer(
         {
@@ -135,7 +148,11 @@ async def page_generate_node(state: PagePipelineState) -> dict[str, Any]:
             "page": page_slug,
         }
     )
-    return {"page_html": html, "page_generate_attempts": attempt}
+    return {
+        "page_html": html,
+        "page_generate_error": "",
+        "page_generate_attempts": attempt,
+    }
 
 
 async def page_structure_qa_node(state: PagePipelineState) -> dict[str, Any]:
@@ -276,10 +293,16 @@ async def page_result_node(state: PagePipelineState) -> dict[str, Any]:
     generate_attempts = int(state.get("page_generate_attempts", 0) or 0)
     qa_attempts = int(state.get("page_qa_attempts", 0) or 0)
 
+    error = state.get("page_generate_error") or ""
+    failed = bool(error) or not str(html).strip()
+    if failed:
+        passed = False
+        error = error or f"No HTML was generated for page '{state.get('page_name', '')}'."
     logger.info(
-        "Page pipeline finished: page=%s passed=%s generate_attempts=%d qa_attempts=%d html_chars=%d",
+        "Page pipeline finished: page=%s passed=%s failed=%s generate_attempts=%d qa_attempts=%d html_chars=%d",
         page_slug,
         passed,
+        failed,
         generate_attempts,
         qa_attempts,
         len(html),
@@ -294,6 +317,8 @@ async def page_result_node(state: PagePipelineState) -> dict[str, Any]:
                 "html": html,
                 "qa_report": report,
                 "qa_passed": passed,
+                "failed": failed,
+                "error": error,
                 "qa_attempts": qa_attempts,
                 "generate_attempts": generate_attempts,
             }
@@ -322,7 +347,15 @@ def build_page_pipeline_graph(checkpointer=None):
             "page_structure_qa_node": "page_structure_qa_node",
         },
     )
-    builder.add_edge("page_generate_node", "page_structure_qa_node")
+    builder.add_conditional_edges(
+        "page_generate_node",
+        route_after_page_generate,
+        {
+            "page_generate_node": "page_generate_node",
+            "page_structure_qa_node": "page_structure_qa_node",
+            "page_result_node": "page_result_node",
+        },
+    )
     builder.add_edge("page_structure_qa_node", "page_qa_node")
     builder.add_conditional_edges(
         "page_qa_node",

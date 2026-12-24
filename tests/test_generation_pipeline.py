@@ -3,9 +3,13 @@ from unittest.mock import patch
 
 from agent.image_generation import ImageInfo, fake_image_generation_tool
 from agent.pages import build_page_specs
-from agent.page_pipeline import route_after_page_qa
+from agent.page_pipeline import route_after_page_generate, route_after_page_qa
 from agent.wireframe_creator import WebsiteWireframeDetails
-from graph.execution import _dispatch_page_sends, build_execution_graph
+from graph.execution import (
+    _dispatch_page_sends,
+    build_execution_graph,
+    route_after_pages,
+)
 from pydantic import ValidationError
 
 
@@ -127,6 +131,52 @@ class GenerationHelpersTests(unittest.TestCase):
             [section.section_id for section in wireframe.pages[0].sections],
             [f"section-{index}" for index in range(6)],
         )
+
+    def test_generation_failure_retries_once_then_stops(self):
+        self.assertEqual(
+            route_after_page_generate(
+                {"page_generate_error": "", "page_generate_attempts": 1}
+            ),
+            "page_structure_qa_node",
+        )
+        self.assertEqual(
+            route_after_page_generate(
+                {"page_generate_error": "TimeoutError", "page_generate_attempts": 1}
+            ),
+            "page_generate_node",
+        )
+        self.assertEqual(
+            route_after_page_generate(
+                {"page_generate_error": "TimeoutError", "page_generate_attempts": 2}
+            ),
+            "page_result_node",
+        )
+
+    def test_route_after_pages_retries_only_failed_pages(self):
+        state = {
+            "website_wireframe": {
+                "pages": [
+                    {"page_name": "Home", "slug": "home", "sections": []},
+                    {"page_name": "About", "slug": "about", "sections": []},
+                    {"page_name": "Destinations", "slug": "destinations", "sections": []},
+                ]
+            },
+            "website_content": {"pages": []},
+            "page_results": [
+                {"slug": "home", "order": 0, "html": "<html></html>", "failed": False},
+                {"slug": "about", "order": 1, "html": "<html></html>", "failed": False},
+                {"slug": "destinations", "order": 2, "html": "", "failed": True},
+            ],
+        }
+
+        sends = route_after_pages(state)
+        self.assertIsInstance(sends, list)
+        self.assertEqual([send.arg["page_slug"] for send in sends], ["destinations"])
+
+        state["page_results"].append(
+            {"slug": "destinations", "order": 2, "html": "", "failed": True}
+        )
+        self.assertEqual(route_after_pages(state), "execution_finalize_node")
 
     def test_page_repair_loop_stops_after_one_repair_cycle(self):
         self.assertEqual(

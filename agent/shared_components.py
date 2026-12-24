@@ -34,11 +34,6 @@ clear, responsive, and consistent with the brand and supplied design tokens. Pro
 navigation to every supplied page using its exact filename, and include the supplied CTA and
 footer tagline. Preserve semantic classes `site-header`, `site-nav`, `nav-link`, `nav-cta`,
 `site-footer`, and `footer-link`.
-Keep both fragments compact: one short `<style>` block (or a few shared classes), no repeated
-declarations, no unnecessary wrapper elements, no decorative SVGs or icon sets beyond a
-simple brand mark, and no verbose comments. Aim for roughly 40-80 lines per fragment. Still
-use the brand colors, type, and spacing so the header/footer look designed for this brand,
-not like a bare generic bar.
 
 Use restrained modern styling such as balanced spacing, subtle shadows or gradients, and
 clear hover/focus transitions; avoid unnecessary decoration or complex navigation. Keep

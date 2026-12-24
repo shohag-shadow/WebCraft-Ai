@@ -46,6 +46,26 @@ class AgentLimitsTests(unittest.IsolatedAsyncioTestCase):
             "generated",
         )
 
+    async def test_generator_model_request_uses_half_the_agent_timeout(self):
+        middleware = AgentLimitsMiddleware("website_generator_agent")
+        request = FakeRequest(model=FakeModel(bound_kwargs={}))
+
+        async def handler(limited_request: FakeRequest) -> str:
+            self.assertEqual(
+                limited_request.model.bound_kwargs["timeout"],
+                90,
+            )
+            self.assertEqual(
+                AGENT_LIMITS["website_generator_agent"].timeout_seconds,
+                180,
+            )
+            return "generated"
+
+        self.assertEqual(
+            await middleware.awrap_model_call(request, handler),
+            "generated",
+        )
+
     async def test_model_request_uses_the_full_agent_timeout(self):
         middleware = AgentLimitsMiddleware("content_agent")
         request = FakeRequest(model=FakeModel(bound_kwargs={}))
@@ -102,7 +122,7 @@ class AgentLimitsTests(unittest.IsolatedAsyncioTestCase):
             "shared_qa_agent": 210,
             "website_editor_qa_agent": 210,
             "qa_agent": 300,
-            "website_generator_agent": 390,
+            "website_generator_agent": 180,
             "website_editor_agent": 600,
             "manager": 300,
         }

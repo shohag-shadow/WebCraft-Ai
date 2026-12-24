@@ -10,6 +10,7 @@ from langchain.agents.middleware import AgentMiddleware
 class AgentLimits:
     max_output_tokens: int
     timeout_seconds: float
+    model_timeout_seconds: float | None = None
 
 
 AGENT_LIMITS: dict[str, AgentLimits] = {
@@ -24,7 +25,7 @@ AGENT_LIMITS: dict[str, AgentLimits] = {
     "content_agent": AgentLimits(4_000, 300),
     "shared_components_agent": AgentLimits(5_000, 300),
     "shared_qa_agent": AgentLimits(2_000, 210),
-    "website_generator_agent": AgentLimits(16_000, 390),
+    "website_generator_agent": AgentLimits(16_000, 180, 90),
     "qa_agent": AgentLimits(3_000, 300),
     "website_editor_agent": AgentLimits(6_000, 600),
     "website_editor_qa_agent": AgentLimits(2_000, 210),
@@ -52,10 +53,15 @@ class AgentLimitsMiddleware(AgentMiddleware):
         self._limits = limits
 
     def _limited_request(self, request: Any) -> Any:
+        model_timeout = (
+            self._limits.model_timeout_seconds
+            if self._limits.model_timeout_seconds is not None
+            else self._limits.timeout_seconds
+        )
         return request.override(
             model=request.model.bind(
                 max_tokens=self._limits.max_output_tokens,
-                timeout=self._limits.timeout_seconds,
+                timeout=model_timeout,
             )
         )
 

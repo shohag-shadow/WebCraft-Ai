@@ -17,6 +17,9 @@ from agent.shared_components import (
 
 logger = logging.getLogger(__name__)
 
+# A failed page is retried alone after its own page-pipeline attempts fail.
+MAX_PAGE_RETRIES = 1
+
 
 def _existing_page_html(state: ExecutionState) -> list[str]:
     website = state.get("generated_website") or {}
@@ -29,20 +32,35 @@ def _existing_page_html(state: ExecutionState) -> list[str]:
     return [html] if isinstance(html, str) and html else []
 
 
+def _latest_page_results(results: list[Any]) -> dict[str, dict[str, Any]]:
+    """Keep the newest result for each page slug."""
+    latest: dict[str, dict[str, Any]] = {}
+    for item in results:
+        if not isinstance(item, dict):
+            continue
+        slug = str(item.get("slug") or "")
+        if slug:
+            latest[slug] = item
+    return latest
+
+
 def _dispatch_page_sends(
     state: ExecutionState,
     *,
     qa_first: bool = False,
     use_existing_html: bool = False,
+    only_slugs: set[str] | None = None,
 ) -> list[Send]:
     """Create one Send task per page for the generator + QA pipeline."""
     specs = build_page_specs(
         state.get("website_wireframe", {}),
         state.get("website_content", {}),
     )
+    if only_slugs is not None:
+        specs = [spec for spec in specs if str(spec["slug"]) in only_slugs]
     if not specs:
         raise ValueError("Cannot generate pages: wireframe and website content contain no page specs.")
-    if not qa_first and len(specs) < 2:
+    if only_slugs is None and not qa_first and len(specs) < 2:
         raise ValueError("Website generation requires at least two page specs.")
     existing_pages = _existing_page_html(state) if use_existing_html or qa_first else []
     global_content = content_globals(state.get("website_content", {}))
@@ -72,6 +90,34 @@ def _dispatch_page_sends(
 
     logger.info("Dispatching per-page pipeline: pages=%d qa_first=%s", len(sends), qa_first)
     return sends
+
+
+def _failed_pages_to_retry(state: ExecutionState) -> list[str]:
+    """Return slugs whose newest page result failed and still has retry budget."""
+    results = state.get("page_results") or []
+    failed_counts: dict[str, int] = {}
+    for item in results:
+        if isinstance(item, dict) and item.get("failed"):
+            slug = str(item.get("slug") or "")
+            if slug:
+                failed_counts[slug] = failed_counts.get(slug, 0) + 1
+    latest = _latest_page_results(results)
+    return [
+        slug
+        for slug, item in latest.items()
+        if item.get("failed") and failed_counts.get(slug, 0) <= MAX_PAGE_RETRIES
+    ]
+
+
+def route_after_pages(state: ExecutionState) -> str | list[Send]:
+    """Retry only failed pages, then finalize with the pages that succeeded."""
+    retry_slugs = _failed_pages_to_retry(state)
+    if retry_slugs:
+        logger.warning(
+            "Retrying failed page(s) only: %s", ", ".join(retry_slugs)
+        )
+        return _dispatch_page_sends(state, only_slugs=set(retry_slugs))
+    return "execution_finalize_node"
 
 
 def route_after_shared_qa(state: ExecutionState) -> str | list[Send]:
@@ -112,8 +158,9 @@ def route_execution_start(state: ExecutionState) -> str | list[str] | list[Send]
 
 async def execution_finalize_node(state: ExecutionState) -> dict[str, Any]:
     """Collect parallel page results, skip nothing, and finish the execution graph."""
+    latest_by_slug = _latest_page_results(state.get("page_results") or [])
     results = sorted(
-        state.get("page_results") or [],
+        latest_by_slug.values(),
         key=lambda item: int(item.get("order", 0)) if isinstance(item, dict) else 0,
     )
     pages_html = [
@@ -129,6 +176,25 @@ async def execution_finalize_node(state: ExecutionState) -> dict[str, Any]:
             continue
         slug = str(item.get("slug") or "")
         report = item.get("qa_report") or {}
+        if item.get("failed"):
+            errors.append(
+                {
+                    "page": slug,
+                    "severity": "critical",
+                    "location": "page generation",
+                    "description": str(
+                        item.get("error") or "Page generation failed."
+                    ),
+                    "fix_instruction": "Regenerate this page after the error is resolved.",
+                }
+            )
+            qa_pages[slug] = {
+                "passed": False,
+                "score": 0,
+                "errors": list(report.get("errors") or []) if isinstance(report, dict) else [],
+                "summary": f"Page generation failed: {item.get('error', '')}",
+            }
+            continue
         if isinstance(report, dict):
             qa_pages[slug] = report
             for error in report.get("errors") or []:
@@ -161,7 +227,9 @@ async def execution_finalize_node(state: ExecutionState) -> dict[str, Any]:
             "file_name": str(item.get("file_name") or ""),
         }
         for item in results
-        if isinstance(item, dict) and str(item.get("html", "")).strip()
+        if isinstance(item, dict)
+        and not item.get("failed")
+        and str(item.get("html", "")).strip()
     ]
     generated_website = {
         "pages": pages_html,
@@ -240,8 +308,8 @@ def build_execution_graph(
         route_after_shared_qa,
     )
 
-    # Fan-in: wait for all per-page pipelines, then collect results
-    builder.add_edge("page_pipeline_node", "execution_finalize_node")
+    # Fan-in: retry only failed pages, wait for all per-page pipelines, then collect results
+    builder.add_conditional_edges("page_pipeline_node", route_after_pages)
     builder.add_edge("execution_finalize_node", END)
 
     return builder.compile(checkpointer=checkpointer)

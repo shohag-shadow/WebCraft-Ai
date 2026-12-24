@@ -33,8 +33,7 @@ markup/CSS shows concrete evidence or clear risk; positioning alone is not a def
 
 Minor polish—small spacing or alignment differences, subtle visual inconsistencies, or
 optional refinements—must not fail QA. Do not enforce personal design preferences or demand
-extra complexity. A compact, focused page is valid; do not fail it for being small or simple
-when it is polished, on-brand, and meets the requirements. Set `passed` true and leave `errors` empty when no critical or major
+extra complexity. Set `passed` true and leave `errors` empty when no critical or major
 problem exists. Set it false only when at least one such problem exists, and list only those
 blocking issues with concise, actionable fixes. The score is informational and must not
 override this pass/fail rule. Use only Picsum image URLs returned by the image tool.
